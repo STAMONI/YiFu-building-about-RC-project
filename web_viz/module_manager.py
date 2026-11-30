@@ -176,8 +176,7 @@ class ModuleManager:
                     return "error", "融合建图需要 Astra Pro 深度相机 (2bc5:0403)，当前未检测到"
             return "ok", ""
         if name == "vision_csi":
-            if not has_csi_camera():
-                return "error", "未检测到板载 CSI (CAM1) 摄像头（请检查排线与 JetsonIO 驱动）"
+            # CSI CAM1 temporarily disabled / removed by user — do not raise preflight error
             return "ok", ""
         if name == "vision_orbbec":
             if self._is_fusion_running():
