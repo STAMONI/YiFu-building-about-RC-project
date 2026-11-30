@@ -5,8 +5,8 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p "$ROOT/logs"
 
 nohup "$ROOT/slam_mapping/scripts/start_mapping.sh" mapping >"$ROOT/logs/slam.log" 2>&1 </dev/null &
-nohup "$ROOT/vision_lane/start_lane.sh" --role csi_lane --source csi --sensor-id 0 --width 1280 --height 720 --backend auto </dev/null > "$ROOT/logs/lane_csi.log" 2>&1 &
-nohup "$ROOT/vision_lane/start_lane.sh" --role orbbec_yolo --source usb --backend auto </dev/null > "$ROOT/logs/lane_orbbec.log" 2>&1 &
+# [Temporarily disabled] nohup "$ROOT/vision_lane/start_lane.sh" --role csi_lane --source csi --sensor-id 0 --width 1280 --height 720 --backend auto </dev/null > "$ROOT/logs/lane_csi.log" 2>&1 &
+nohup "$ROOT/vision_lane/start_lane.sh" --role both --source usb --backend auto </dev/null > "$ROOT/logs/lane_orbbec.log" 2>&1 &
 nohup "$ROOT/chassis_ctrl/start_autonomy.sh" >"$ROOT/logs/autonomy.log" 2>&1 </dev/null &
 nohup "$ROOT/voice_ai/start_voice.sh" >"$ROOT/logs/voice.log" 2>&1 </dev/null &
 nohup "$ROOT/web_viz/start_web_viz.sh" --port 8080 >"$ROOT/logs/web_viz.log" 2>&1 </dev/null &

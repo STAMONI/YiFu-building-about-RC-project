@@ -77,6 +77,8 @@
 
 33. **实测验证轮趣 C63A v2 高频 IMU 固件满频零丢帧运行**：在 `/dev/ttyACM0` 实测 36 字节 `A5 5A 02 24` IMU 高频帧达 **100.1 Hz（301 帧/3.01s，drops=0）**，40 字节状态帧 19.9 Hz，24 字节旧遥测 20.3 Hz，6 轴静止噪声极低（`acc_z≈9.83 m/s²`）；`c63a_imu_node.py` 自动以 100 Hz 满频发布 `/imu/data` 参与 EKF 融合建图。
 
+34. **暂时注释停用板载 CSI (CAM1) 摄像头，将车道线+YOLO 全部识别交还 Orbbec 深度相机**：在 `web_viz/module_manager.py`、`scripts/start_all.sh` 与前端 `index.html` 中暂时注释/隐藏 CSI 摄像头启动与画面卡片；将 `vision_orbbec` 切回 `--role both`（TensorRT FP16 车道线 + YOLOv8n CUDA FP16 + 深度测距一体化，保留原 CSI 代码便于随时恢复）。
+
 ---
 
 ## 后续周期模板（每周四复制新增）

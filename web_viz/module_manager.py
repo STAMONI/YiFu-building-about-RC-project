@@ -89,18 +89,18 @@ class ModuleManager:
             },
             "vision_orbbec": {
                 "label": "Orbbec YOLO+深度",
-                "desc": "Astra Pro · YOLOv8n + 深度测距",
+                "desc": "Astra Pro · TRT车道线 + YOLOv8n + 深度",
                 "cmd": [
                     str(root_dir / "vision_lane/start_lane.sh"),
-                    "--role", "orbbec_yolo", "--source", "usb", "--backend", "auto",
+                    "--role", "both", "--source", "usb", "--backend", "auto",
                 ],
-                "check_patterns": ["--role orbbec_yolo"],
-                "kill_patterns": ["--role orbbec_yolo"],
+                "check_patterns": ["--role both"],
+                "kill_patterns": ["--role both"],
                 "log": self.logs / "lane_orbbec.log",
             },
             "vision": {
-                "label": "视觉感知 (双摄分工)",
-                "desc": "CAM1车道线 · Orbbec YOLO+深度",
+                "label": "视觉感知 (Orbbec 深度)",
+                "desc": "Orbbec · TRT车道线 + YOLO + 深度",
                 "cmd": [],
                 "check_patterns": ["vision_lane/lane_node.py"],
                 "kill_patterns": ["vision_lane/lane_node.py"],
@@ -295,7 +295,7 @@ class ModuleManager:
     def start_module(self, name: str) -> dict:
         if name == "all":
             errors = []
-            for k in ("slam", "vision_csi", "vision_orbbec", "autonomy", "voice"):
+            for k in ("slam", "vision_orbbec", "autonomy", "voice"):  # vision_csi temporarily disabled
                 r = self.start_module(k)
                 if not r.get("ok") and r.get("error"):
                     errors.append(f"[{k}] {r['error']}")
@@ -304,7 +304,7 @@ class ModuleManager:
         if name == "vision":
             errs = []
             ok_any = False
-            for sub in ("vision_csi", "vision_orbbec"):
+            for sub in ("vision_orbbec",):  # vision_csi temporarily disabled
                 r = self.start_module(sub)
                 if r.get("ok"):
                     ok_any = True
@@ -337,7 +337,7 @@ class ModuleManager:
                 subprocess.Popen(
                     [
                         str(self.root / "vision_lane/start_lane.sh"),
-                        "--role", "orbbec_yolo", "--source", "ros_topic", "--backend", "auto",
+                        "--role", "both", "--source", "ros_topic", "--backend", "auto",
                     ],
                     stdout=v_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                     start_new_session=True, close_fds=True,
@@ -345,7 +345,7 @@ class ModuleManager:
         elif name == "vision_orbbec" and self._is_fusion_running():
             run_cmd = [
                 str(self.root / "vision_lane/start_lane.sh"),
-                "--role", "orbbec_yolo", "--source", "ros_topic", "--backend", "auto",
+                "--role", "both", "--source", "ros_topic", "--backend", "auto",
             ]
 
         log_f = open(spec["log"], "wb")
@@ -371,7 +371,7 @@ class ModuleManager:
                 self.stop_module(k)
             return {"ok": True, "modules": self.get_all_status(force=True)}
         if name == "vision":
-            for sub in ("vision_csi", "vision_orbbec"):
+            for sub in ("vision_orbbec",):  # vision_csi temporarily disabled
                 self.stop_module(sub)
             subprocess.run(["pkill", "-f", "vision_lane/lane_node.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return {"ok": True, "modules": self.get_all_status(force=True)}

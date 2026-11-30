@@ -333,7 +333,7 @@
     <div class="mod-actions"><label class="switch"><input type="checkbox" id="sw-slam" onchange="toggleMod('slam', this.checked)" /><span class="slider"></span></label><button class="log-btn" onclick="showLog('slam')">日志</button></div>
   </div>
   <div class="mod-card" id="mc-vision">
-    <div class="mod-info"><div class="mod-title"><span class="dot"></span>视觉感知</div><div class="mod-desc" id="md-vision">CAM1车道线 · Orbbec YOLO</div><div class="slam-submodes"><button class="sub-pill" id="vc-csi" onclick="toggleSubVision('vision_csi')">CAM1·车道线</button><button class="sub-pill" id="vc-orbbec" onclick="toggleSubVision('vision_orbbec')">Orbbec·YOLO深度</button></div></div>
+    <div class="mod-info"><div class="mod-title"><span class="dot"></span>视觉感知</div><div class="mod-desc" id="md-vision">CAM1车道线 · Orbbec YOLO</div><div class="slam-submodes"><!-- [Temporarily disabled] <button class="sub-pill" id="vc-csi" onclick="toggleSubVision('vision_csi')">CAM1·车道线</button> --><button class="sub-pill" id="vc-orbbec" onclick="toggleSubVision('vision_orbbec')">Orbbec·YOLO深度</button></div></div>
     <div class="mod-actions"><label class="switch"><input type="checkbox" id="sw-vision" onchange="toggleMod('vision', this.checked)" /><span class="slider"></span></label><button class="log-btn" onclick="showLog('vision')">日志</button></div>
   </div>
   <div class="mod-card" id="mc-autonomy">
@@ -398,7 +398,7 @@
 
     <section class="card">
       <div class="card-header">
-        <span>Orbbec 深度相机 · YOLOv8n 交通识别 + 深度测距 (16:9)</span>
+        <span>Orbbec 深度相机 · 车道线 + YOLOv8n 交通识别 + 深度测距 (16:9)</span>
         <span id="v-backends" style="color:var(--muted);font-weight:500;">--</span>
       </div>
       <div class="video-wrap">
@@ -413,7 +413,7 @@
 
   <!-- Section 1.5: Onboard CSI CAM1 Stream + Usage Notes -->
   <div class="row-equal">
-    <section class="card">
+    <section class="card" style="display:none;"> <!-- [Temporarily disabled: CSI CAM1] -->
       <div class="card-header">
         <span>板载 CAM1 (CSI) · 高帧率 TensorRT 车道线巡线 (16:9)</span>
         <span style="display:flex;gap:6px;align-items:center;">
@@ -1266,7 +1266,7 @@ async function poll() {
     document.getElementById('d-front').textContent = au.front_min_cm != null ? `${au.front_min_cm} cm` : '-- cm';
     document.getElementById('d-stop').textContent = `${Math.round((au.stop_dist_cm || 25))} cm`;
     document.getElementById('v-yolo').textContent = `${(det.items||[]).length} 个` + (det.closest_obstacle_cm != null ? ` (${det.closest_obstacle_cm}cm)` : '');
-    document.getElementById('v-vid-fps').textContent = `YOLO ${det.yolo_fps || 0} FPS` + (det.depth_fused ? ' · 真实深度' : ' · 单目估算');
+    document.getElementById('v-vid-fps').textContent = `Lane ${li.fps || 0} · YOLO ${det.yolo_fps || 0} FPS` + (det.depth_fused ? ' · 真实深度' : '');
     document.getElementById('v-backends').textContent = `${li.backend || '-'} + ${det.yolo_backend || '-'}`;
     const vsub = (latest.modules && latest.modules.vision && latest.modules.vision.sub) || {};
     const bCsi = document.getElementById('vc-csi');

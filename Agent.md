@@ -1,7 +1,7 @@
 # Agent.md — 接手本项目必读（Jetson Orin Nano Super 智能车）
 
 > 任何 AI Agent（无论在 Windows 还是 Mac 上）接手本项目前，**必须先完整阅读本文件**，再查看 `CHANGELOG.md` 最新周期。
-> 最后更新：2026-11-30 13:55。**每次完成功能或架构更新后，必须同步更新本文件与 `CHANGELOG.md`！**
+> 最后更新：2026-11-30 14:41。**每次完成功能或架构更新后，必须同步更新本文件与 `CHANGELOG.md`！**
 
 ---
 
@@ -9,7 +9,7 @@
 
 1. **单一目录**：所有代码、模型、配置、日志、文档只能放在 `/home/nvidia/jetson_robot_ws`（用户用 VS Code Remote-SSH 管理这个目录）。不要在 `~` 下另建项目目录。
 2. **双文档同步**：每次改动必须同步更新：
-   - `CHANGELOG.md`（按周四周期，分「解决了什么问题」与「做出了什么新东西」，编号全局连续，当前最新为 **第 33 项**）；
+   - `CHANGELOG.md`（按周四周期，分「解决了什么问题」与「做出了什么新东西」，编号全局连续，当前最新为 **第 34 项**）；
    - `Agent.md`（架构、端口、协议、已踩坑、待办有变化时立即更新，确保下一位 Agent 无缝接手）。
 3. **前端 UI 偏好**：浅色主题（**禁止黑色/深色主题**）；视频严格 16:9 无留白（`object-fit: cover`）；单页纵向滚动，**禁止 Tab / 分页**。
 4. **底盘安全**：未经用户明确确认（车已架空/场地安全），**不得发送非零速度指令**。默认只发零速帧。
@@ -69,7 +69,7 @@
 - **LD06 2D 雷达**：`/dev/ttyUSB0`（by-id: `usb-Silicon_Labs_CP2102...`，230400，发布 `/scan` ~10 Hz）
 - **轮趣 C63A 底盘 + IMU**：`/dev/ttyACM0`（`1a86:55d4`，115200 8N1，插在第二层靠近网口的蓝色 USB-A 口）。**注意**：`/dev/ttyACM0` 不能被 `web_viz/uart_monitor` 和 `c63a_imu_node.py` 同时抢占，`start_fusion_slam.sh` 会自动先把 `web_viz` 切到 `/dev/ttyGS0`。
 - **Orbbec Astra Pro 深度相机**：`2bc5:0403`（深度）+ `2bc5:0501`（RGB `/dev/video1`），ROS 2 驱动 `astra_camera` 位于 `slam_mapping/ws/install/astra_camera`（启动文件为 **`astra_pro.launch.xml`**，注意是 `.xml` 不是 `.py`）。
-- **板载 CAM1 (CSI IMX219)**：`/dev/video0`（`vi-output`），已设 `DEFAULT JetsonIO`，专职 TensorRT FP16 高速车道线（~50-60 FPS）。
+- **板载 CAM1 (CSI IMX219)**：**当前已按用户要求暂时注释停用**（代码与驱动保留，随时可恢复）；车道线 + YOLO + 深度测距全部由 **Orbbec Astra Pro**（`--role both`）承担。
 - **AI 语音模块 CI1302**：CH340 `1a86:7523`（用户态 libusb）+ USB 声卡 `0c76:161f`。
 - **Jetson Type-C 口**：纯从机（`/dev/ttyGS0` + `192.168.55.1`），连 Mac/Windows 电脑用，不能直连底盘。
 
