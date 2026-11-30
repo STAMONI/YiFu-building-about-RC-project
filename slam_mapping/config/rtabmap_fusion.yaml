@@ -1,0 +1,28 @@
+rtabmap:
+  ros__parameters:
+    frame_id: base_link
+    map_frame_id: map
+    odom_frame_id: odom
+    subscribe_depth: true
+    subscribe_rgb: true
+    subscribe_scan: true
+    approx_sync: true
+    approx_sync_max_interval: 0.1
+    qos_scan: 2
+    qos_image: 2
+    qos_camera_info: 2
+    qos_odom: 1
+    topic_queue_size: 15
+    sync_queue_size: 15
+    Rtabmap/DetectionRate: "1.5"
+    Reg/Strategy: "1"
+    Reg/Force3DoF: "true"
+    Grid/Sensor: "2"
+    Grid/3D: "true"
+    Grid/CellSize: "0.05"
+    Grid/RangeMax: "4.5"
+    Grid/MaxObstacleHeight: "1.2"
+    Grid/MinGroundHeight: "-0.1"
+    Grid/MaxGroundHeight: "0.08"
+    Icp/VoxelSize: "0.05"
+    Icp/MaxCorrespondenceDistance: "0.15"

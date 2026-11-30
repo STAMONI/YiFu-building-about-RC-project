@@ -1,0 +1,5 @@
+OpenNI 2.3.0.85
+devices=1
+Astra 2bc5/0403@1/8 vid=2bc5 pid=403
+Warning: USB events thread - failed to set priority. This might cause loss of data...
+depth=1 ir=1 sdk_color=1 sdk_sync=0

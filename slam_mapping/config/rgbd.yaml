@@ -1,0 +1,28 @@
+rgbd_odometry:
+  ros__parameters:
+    frame_id: camera_link
+    odom_frame_id: rgbd_odom
+    publish_tf: true
+    approx_sync: true
+    approx_sync_max_interval: 0.03
+    qos: 2
+    qos_camera_info: 2
+    topic_queue_size: 10
+    sync_queue_size: 10
+    expected_update_rate: 15.0
+rtabmap:
+  ros__parameters:
+    frame_id: camera_link
+    map_frame_id: rgbd_map
+    odom_frame_id: rgbd_odom
+    subscribe_depth: true
+    approx_sync: true
+    approx_sync_max_interval: 0.03
+    qos_image: 2
+    qos_camera_info: 2
+    topic_queue_size: 10
+    sync_queue_size: 10
+    Rtabmap/DetectionRate: "1.0"
+    Grid/CellSize: "0.05"
+    Grid/RangeMax: "4.0"
+    Grid/3D: "true"

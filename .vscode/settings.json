@@ -1,0 +1,13 @@
+{
+  "python.defaultInterpreterPath": "/usr/bin/python3",
+  "files.exclude": {
+    "**/__pycache__": true,
+    "slam_mapping/ws/build": true,
+    "slam_mapping/ws/log": true
+  },
+  "search.exclude": {
+    "slam_mapping/ws/build": true,
+    "slam_mapping/ws/install": true,
+    "slam_mapping/ws/log": true
+  }
+}

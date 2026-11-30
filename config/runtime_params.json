@@ -1,0 +1,11 @@
+{
+  "roi_top_ratio": 0.57,
+  "mask_thresh": 0.45,
+  "kp": 1.2,
+  "kd": 0.15,
+  "base_speed": 0.25,
+  "stop_dist_m": 0.25,
+  "avoid_dist_m": 0.55,
+  "enable_yolo": true,
+  "yolo_conf": 0.35
+}

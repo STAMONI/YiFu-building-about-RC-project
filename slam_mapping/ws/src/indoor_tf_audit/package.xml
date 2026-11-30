@@ -1,0 +1,11 @@
+<package format="3">
+  <name>indoor_tf_audit</name>
+  <version>0.1.0</version>
+  <description>Sample TF edges and their DDS publisher identities.</description>
+  <maintainer email="nvidia@localhost.localdomain">Jetson operator</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>tf2_msgs</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

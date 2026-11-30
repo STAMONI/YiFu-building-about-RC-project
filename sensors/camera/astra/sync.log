@@ -1,0 +1,18 @@
+OpenNI 2.3.0.85
+devices=1
+Astra 2bc5/0403@1/8 vid=2bc5 pid=403
+Warning: USB events thread - failed to set priority. This might cause loss of data...
+depth=1 ir=1 sdk_color=1 sdk_sync=0
+supported 160x120@30 format=100
+supported 160x120@30 format=101
+supported 320x240@30 format=100
+supported 320x240@30 format=101
+supported 640x480@30 format=100
+supported 640x480@30 format=101
+supported 1280x1024@7 format=100
+supported 1280x1024@7 format=101
+stream 640x480@30 format=100
+frames=180 host_fps=29.7945 index_gaps=0 read_failures=0 nonzero_frames=0
+device_fps=29.6838
+rgb_mode_ok=1 rgb_frames=182 rgb_host_fps=30.0527 rgb_read_errors=0 host_timestamp_pairs=180
+host_nearest_ms_p50=8.31896 p95=15.6572 max=17.7739

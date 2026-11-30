@@ -1,0 +1,38 @@
+# 静态坐标变换配置（单位：米 m / 弧度 rad）
+# 坐标系定义（ROS REP-103）：+X 车体正前方，+Y 车体正左方，+Z 垂直向上
+# 修改完实际装车尺寸后直接重启 launch 即可生效，无需重新编译。
+
+transforms:
+  # 1. 2D 激光雷达 (LD06): base_link -> laser_frame
+  #    (x=前移距离m, y=左移距离m, z=离底盘中心高度m, roll/pitch/yaw=安装旋转角rad)
+  laser:
+    parent: "base_link"
+    child: "laser_frame"
+    x: 0.08       # 雷达在车体中心前方 8 cm
+    y: 0.00       # 左右居中
+    z: 0.14       # 雷达高于 base_link 14 cm
+    roll: 0.0
+    pitch: 0.0
+    yaw: 0.0      # 若雷达装反 180°，请改为 3.14159
+
+  # 2. 深度相机 (Orbbec Astra Pro): base_link -> camera_link
+  camera:
+    parent: "base_link"
+    child: "camera_link"
+    x: 0.12       # 相机在车体中心前方 12 cm
+    y: 0.00       # 左右居中
+    z: 0.10       # 相机高于 base_link 10 cm
+    roll: 0.0
+    pitch: 0.0
+    yaw: 0.0
+
+  # 3. 轮趣 C63A 板载 IMU: base_link -> imu_link
+  imu:
+    parent: "base_link"
+    child: "imu_link"
+    x: 0.00       # IMU 位于底盘主控板中心
+    y: 0.00
+    z: 0.05       # 离 base_link 高度 5 cm
+    roll: 0.0
+    pitch: 0.0
+    yaw: 0.0

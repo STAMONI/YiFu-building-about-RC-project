@@ -1,0 +1,1354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Jetson Orin Nano · 自动驾驶数字孪生中控台</title>
+<style>
+  :root {
+    --bg: #f1f5f9;
+    --surface: #ffffff;
+    --surface-2: #f8fafc;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --text: #0f172a;
+    --muted: #64748b;
+    --accent: #0284c7;
+    --accent-soft: #e0f2fe;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --danger: #dc2626;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    min-height: 100vh;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Header */
+  header {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    padding: 10px 20px; background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 30;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px rgba(2,132,199,.18); }
+  .brand h1 { font-size: 16px; font-weight: 700; color: #0f172a; }
+  .brand small { font-size: 12px; color: var(--muted); font-weight: 500; margin-left: 6px; }
+
+  .badges { display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .badge {
+    padding: 4px 11px; border-radius: 999px; background: var(--surface-2);
+    color: var(--muted); border: 1px solid var(--border); font-weight: 600;
+  }
+  .badge.ok { color: #15803d; border-color: #bbf7d0; background: #f0fdf4; }
+  .badge.warn { color: #b45309; border-color: #fde68a; background: #fffbeb; }
+  .badge.danger { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
+
+  /* Dreamview Module Bar */
+  .mod-bar {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) 92px; gap: 10px;
+    padding: 12px 20px 0; max-width: 1680px; margin: 0 auto;
+  }
+  .mod-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04); transition: all .15s;
+  }
+  .mod-card.on { border-color: #86efac; background: #f0fdf4; }
+  .mod-card.err { border-color: #fca5a5; background: #fef2f2; }
+  .mod-card.warn { border-color: #fcd34d; background: #fffbeb; }
+  .mod-info { min-width: 0; flex: 1; }
+  .mod-title { font-size: 12.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; flex-shrink: 0; }
+  .mod-card.on .dot { background: var(--ok); box-shadow: 0 0 0 3px rgba(22,163,74,.2); }
+  .mod-card.err .dot { background: var(--danger); box-shadow: 0 0 0 3px rgba(220,38,38,.2); }
+  .mod-card.warn .dot { background: var(--warn); box-shadow: 0 0 0 3px rgba(217,119,6,.2); }
+  .mod-desc { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
+  .mod-err { font-size: 11px; color: #b91c1c; font-weight: 600; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mod-warn { font-size: 11px; color: #b45309; font-weight: 600; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .mod-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }
+  .switch { position: relative; width: 38px; height: 20px; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; cursor: pointer; inset: 0; background: #cbd5e1; border-radius: 99px; transition: .18s; }
+  .slider:before { content: ""; position: absolute; height: 14px; width: 14px; left: 3px; bottom: 3px; background: #fff; border-radius: 50%; transition: .18s; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
+  input:checked + .slider { background: #16a34a; }
+  input:checked + .slider:before { transform: translateX(18px); }
+  .mod-all { display: flex; flex-direction: column; gap: 6px; justify-content: center; }
+
+  .alert-banner {
+    max-width: 1640px; margin: 10px auto 0; padding: 9px 14px; border-radius: 10px; font-size: 12.5px; font-weight: 600;
+    background: #fef2f2; border: 1px solid #fca5a5; color: #b91c1c; display: none;
+  }
+
+  /* Main Scrollable Flat Workspace */
+  main {
+    max-width: 1680px; margin: 0 auto; padding: 14px 20px 28px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .row-2 { display: grid; grid-template-columns: 1.15fr 1fr; gap: 14px; align-items: start; }
+  .row-equal { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: stretch; }
+  .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  }
+  .card-header {
+    padding: 10px 14px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 13.5px; font-weight: 700; color: #1e293b; background: var(--surface-2);
+  }
+  .card-body { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+
+  /* Buttons */
+  .btn {
+    background: #ffffff; color: #1e293b; border: 1px solid var(--border-strong);
+    padding: 6px 12px; border-radius: 7px; cursor: pointer; font-size: 12.5px; font-weight: 600;
+    transition: all .12s;
+  }
+  .btn:hover { background: #f1f5f9; border-color: #94a3b8; }
+  .btn:active { transform: scale(0.98); }
+  .btn.primary { background: #0284c7; border-color: #0284c7; color: #fff; }
+  .btn.primary:hover { background: #0369a1; }
+  .btn.active { background: #16a34a; border-color: #16a34a; color: #fff; }
+  .btn.estop {
+    background: linear-gradient(180deg, #ef4444, #dc2626); border-color: #dc2626; color: #fff;
+    padding: 11px 16px; font-size: 14px; font-weight: 800; border-radius: 8px; width: 100%; letter-spacing: 0.8px;
+    box-shadow: 0 3px 10px rgba(220, 38, 38, 0.25);
+  }
+  .btn.estop.tripped { background: #991b1b; animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100%{box-shadow:0 0 0 0 rgba(220,38,38,.55);} 50%{box-shadow:0 0 14px 4px rgba(220,38,38,.6);} }
+  .log-btn {
+    background: #ffffff; color: #475569; border: 1px solid #cbd5e1;
+    border-radius: 5px; padding: 2px 8px; font-size: 11px; font-weight: 600; cursor: pointer;
+  }
+  .log-btn:hover { color: #0284c7; border-color: #0284c7; background: #f0f9ff; }
+
+  /* Map Canvas (Light Engineering Grid) */
+  .canvas-wrap { aspect-ratio: 16 / 10; width: 100%; background: #e2e8f0; position: relative; }
+  canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  .hud-tl {
+    position: absolute; top: 10px; left: 10px; pointer-events: none;
+    background: rgba(255, 255, 255, 0.9); backdrop-filter: blur(4px);
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
+    font-size: 12px; color: #334155; display: flex; gap: 12px; box-shadow: 0 2px 6px rgba(15,23,42,.08);
+  }
+  .hud-tl b { color: var(--accent); }
+  .hud-br { position: absolute; bottom: 10px; right: 10px; display: flex; gap: 5px; }
+
+  /* Video Box: Exact 16:9, ZERO whitespace/letterbox */
+  .video-wrap {
+    width: 100%; aspect-ratio: 16 / 9; position: relative; overflow: hidden; background: #cbd5e1;
+  }
+  .video-wrap img {
+    width: 100%; height: 100%; object-fit: cover; display: block;
+  }
+  .vid-hud {
+    position: absolute; bottom: 10px; left: 10px; pointer-events: none;
+    background: rgba(255, 255, 255, 0.88); backdrop-filter: blur(4px);
+    border: 1px solid rgba(148,163,184,.4); border-radius: 7px;
+    padding: 4px 10px; font-size: 12px; color: #0f172a; font-weight: 600; display: flex; gap: 12px;
+  }
+
+  /* FSM Pipeline */
+  .fsm-bar { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; padding: 12px 14px 10px; }
+  .fsm-node {
+    text-align: center; padding: 8px 4px; border-radius: 8px; font-size: 11.5px; font-weight: 700;
+    background: var(--surface-2); border: 1px solid var(--border); color: #64748b; transition: all .15s;
+  }
+  .fsm-node.on-MANUAL { background: #e0f2fe; border-color: #0284c7; color: #0369a1; }
+  .fsm-node.on-CRUISE { background: #dcfce7; border-color: #16a34a; color: #15803d; }
+  .fsm-node.on-WAIT_LIGHT { background: #fef3c7; border-color: #d97706; color: #b45309; }
+  .fsm-node.on-OBSTACLE_AVOID { background: #ffedd5; border-color: #ea580c; color: #c2410c; }
+  .fsm-node.on-EMERGENCY_BRAKE, .fsm-node.on-E_STOP { background: #fee2e2; border-color: #dc2626; color: #b91c1c; }
+
+  .info-strip {
+    padding: 8px 14px; border-top: 1px solid var(--border); font-size: 12.5px; background: var(--surface-2);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #0369a1; font-weight: 600; }
+  .mic-meter { display: inline-flex; align-items: center; gap: 7px; }
+  .mic-track { width: 70px; height: 7px; background: #e2e8f0; border-radius: 99px; overflow: hidden; }
+  .mic-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #16a34a, #0284c7); transition: width .12s; }
+
+  /* Drive Controls */
+  .drive-grid { display: grid; grid-template-columns: 1fr 195px; gap: 16px; align-items: center; }
+  .dpad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .dpad button { height: 48px; font-size: 14px; border-radius: 9px; }
+  .mini-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stat { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .stat .l { font-size: 11px; color: var(--muted); }
+  .stat .v { font-size: 15px; font-weight: 700; color: var(--accent); margin-top: 2px; }
+
+  /* Sliders */
+  .slider-row { display: grid; grid-template-columns: 115px 1fr 50px; align-items: center; gap: 10px; font-size: 12.5px; }
+  .slider-row input[type=range] { width: 100%; accent-color: var(--accent); }
+
+  /* AI Copilot & TTS */
+  .tts-bar {
+    display: grid; grid-template-columns: 1.35fr 1fr 1fr auto; gap: 10px; align-items: center;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 9px 11px; font-size: 11.5px;
+  }
+  .tts-bar select { background: #fff; color: var(--text); border: 1px solid var(--border-strong); border-radius: 6px; padding: 5px 7px; font-size: 12px; width: 100%; }
+  .tts-bar input[type=range] { width: 100%; accent-color: var(--accent); }
+  .tts-field { display: flex; flex-direction: column; gap: 4px; }
+  .ai-cfg { display: none; grid-template-columns: 1fr 1fr; gap: 8px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 10px; }
+  .ai-cfg input { background: #fff; color: var(--text); border: 1px solid var(--border-strong); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+  .ai-log {
+    background: #f8fafc; border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px;
+    height: 185px; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; font-size: 12.5px;
+  }
+  .ai-msg { padding: 7px 11px; border-radius: 9px; line-height: 1.45; }
+  .ai-msg.u { background: #0284c7; color: #ffffff; align-self: flex-end; max-width: 84%; }
+  
+  .ai-msg.s { background: #f1f5f9; border: 1px dashed #cbd5e1; color: #475569; align-self: center; font-size: 11.5px; padding: 3px 10px; }
+  .ai-meta { font-size: 10.5px; opacity: 0.72; margin-bottom: 2px; display: block; }
+
+  .ai-msg.a { background: #ffffff; border: 1px solid var(--border); color: #0f172a; align-self: flex-start; max-width: 92%; box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+  .ai-input-row { display: flex; gap: 8px; }
+  .ai-input-row input { flex: 1; background: #fff; color: var(--text); border: 1px solid var(--border-strong); border-radius: 7px; padding: 8px 11px; font-size: 13px; }
+
+  /* Chips & Custom Voice Rules */
+  .v-group-title { font-size: 12px; color: var(--muted); font-weight: 700; margin-bottom: 6px; }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    background: #f8fafc; color: #1e293b; border: 1px solid #cbd5e1; border-radius: 7px;
+    padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; transition: all .12s;
+  }
+  .chip:hover { background: #0284c7; border-color: #0284c7; color: #fff; }
+  .chip.ctl { border-color: #86efac; background: #f0fdf4; color: #15803d; }
+  .chip.ctl:hover { background: #16a34a; border-color: #16a34a; color: #fff; }
+  .chip.warn { border-color: #fca5a5; background: #fef2f2; color: #b91c1c; }
+  .chip.warn:hover { background: #dc2626; border-color: #dc2626; color: #fff; }
+  .cv-form { display: grid; grid-template-columns: 1fr 1.1fr 100px 1fr auto; gap: 6px; align-items: center; }
+  .cv-form input, .cv-form select { background: #fff; color: var(--text); border: 1px solid var(--border-strong); border-radius: 6px; padding: 6px 8px; font-size: 12px; min-width: 0; }
+  .cv-list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; }
+  .cv-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px; padding: 6px 10px; font-size: 12px; }
+
+  /* Log Modal */
+  .modal-bg { position: fixed; inset: 0; background: rgba(15,23,42,.45); display: none; align-items: center; justify-content: center; z-index: 99; }
+  .modal-box { background: #ffffff; border: 1px solid var(--border); border-radius: 12px; width: min(720px, 92vw); max-height: 75vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 50px rgba(15,23,42,.25); }
+  .modal-box pre { padding: 14px; font-size: 12px; color: #1e293b; background: #f8fafc; overflow: auto; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.5; }
+
+  @media (max-width: 1120px) {
+    .mod-bar { grid-template-columns: repeat(2, 1fr); }
+    .row-2, .row-equal, .drive-grid { grid-template-columns: 1fr; }
+    .cv-form { grid-template-columns: 1fr 1fr; }
+  }
+
+  
+  .slam-note {
+    padding: 8px 14px; font-size: 12px; color: #334155; background: #f8fafc;
+    border-top: 1px solid var(--border); line-height: 1.55;
+  }
+  .slam-note code, .guide-item code {
+    background: #e2e8f0; color: #0f172a; padding: 1px 5px; border-radius: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+  }
+  
+  
+  
+  .c63a-live-grid {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+    padding: 10px 14px; background: #f8fafc; border-bottom: 1px solid var(--border);
+  }
+  .c63a-metric {
+    background: #ffffff; border: 1px solid var(--border); border-radius: 7px;
+    padding: 7px 10px; font-size: 12px;
+  }
+  .c63a-metric .lbl { color: var(--muted); font-size: 11px; margin-bottom: 2px; }
+  .c63a-metric .val { font-weight: 700; color: #0f172a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  @media (max-width: 900px) { .c63a-live-grid { grid-template-columns: repeat(2, 1fr); } }
+
+  .uart-proto-bar {
+    padding: 8px 14px; background: #eff6ff; border-bottom: 1px solid #bfdbfe;
+    font-size: 12px; color: #1e3a8a; line-height: 1.6;
+  }
+  .uart-proto-bar code { background: #dbeafe; color: #1e40af; padding: 1px 5px; border-radius: 4px; font-weight: 600; }
+  .uart-builder {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    padding: 9px 14px; border-bottom: 1px solid var(--border); background: #ffffff; font-size: 12px;
+  }
+  .uart-builder label { display: flex; align-items: center; gap: 4px; color: #334155; font-weight: 600; }
+  .uart-preview {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+    background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 5px; padding: 4px 8px; color: #0f172a;
+  }
+
+  .uart-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); background: #f8fafc; }
+  .uart-log-box { max-height: 220px; overflow-y: auto; padding: 8px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; display: flex; flex-direction: column; gap: 5px; background: #ffffff; }
+  .uart-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; border: 1px solid #e2e8f0; background: #f8fafc; flex-wrap: wrap; }
+  .uart-row.tx { border-left: 3px solid #2563eb; background: #eff6ff; }
+  .uart-row.rx { border-left: 3px solid #16a34a; background: #f0fdf4; }
+  .uart-dir { font-weight: 700; font-size: 11px; padding: 1px 6px; border-radius: 4px; }
+  .uart-row.tx .uart-dir { background: #2563eb; color: #fff; }
+  .uart-row.rx .uart-dir { background: #16a34a; color: #fff; }
+  .uart-hex { font-weight: 600; color: #0f172a; letter-spacing: 0.3px; }
+  .uart-note { color: #475569; font-size: 11.5px; margin-left: auto; }
+
+  .guide-list { display: flex; flex-direction: column; gap: 9px; padding: 12px 14px; }
+  .guide-item {
+    background: #f8fafc; border: 1px solid var(--border); border-left: 3px solid var(--accent);
+    border-radius: 7px; padding: 9px 11px; font-size: 12.5px; line-height: 1.55; color: #334155;
+  }
+  .guide-item b { color: #0f172a; }
+
+  .slam-submodes { display: flex; gap: 4px; margin-top: 5px; }
+  .sub-pill {
+    flex: 1; font-size: 10.5px; font-weight: 700; padding: 2px 5px; border-radius: 5px; cursor: pointer;
+    border: 1px solid #cbd5e1; background: #fff; color: #475569; text-align: center; transition: all .12s;
+  }
+  .sub-pill.active { background: #0284c7; border-color: #0284c7; color: #fff; }
+
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="brand-dot"></span>
+    <h1>Jetson Orin Nano Super <small>微缩赛道自动驾驶数字孪生中控台</small></h1>
+  </div>
+  <div class="badges">
+    <span id="b-fsm" class="badge">FSM: --</span>
+    <span id="b-scan" class="badge">LiDAR: -- Hz</span>
+    <span id="b-front" class="badge">前方: -- cm</span>
+    <span id="b-map" class="badge">Map: 等待中</span>
+    <span id="b-lane" class="badge">视觉: --</span>
+  </div>
+</header>
+
+<!-- Dreamview Module Controller Bar -->
+<section class="mod-bar" id="mod-bar">
+  <div class="mod-card" id="mc-slam">
+    <div class="mod-info"><div class="mod-title"><span class="dot"></span>2D 雷达建图</div><div class="mod-desc" id="md-slam">LD06 + SLAM</div><div class="slam-submodes"><button class="sub-pill active" id="sm-normal" onclick="setSlamMode('normal')">普通SLAM</button><button class="sub-pill" id="sm-rgbd_fusion" onclick="setSlamMode('rgbd_fusion')">深度+雷达融合</button><button class="sub-pill" id="sm-ekf_fusion" onclick="setSlamMode('ekf_fusion')">EKF多传感+Foxglove</button></div></div>
+    <div class="mod-actions"><label class="switch"><input type="checkbox" id="sw-slam" onchange="toggleMod('slam', this.checked)" /><span class="slider"></span></label><button class="log-btn" onclick="showLog('slam')">日志</button></div>
+  </div>
+  <div class="mod-card" id="mc-vision">
+    <div class="mod-info"><div class="mod-title"><span class="dot"></span>视觉感知</div><div class="mod-desc" id="md-vision">CAM1车道线 · Orbbec YOLO</div><div class="slam-submodes"><button class="sub-pill" id="vc-csi" onclick="toggleSubVision('vision_csi')">CAM1·车道线</button><button class="sub-pill" id="vc-orbbec" onclick="toggleSubVision('vision_orbbec')">Orbbec·YOLO深度</button></div></div>
+    <div class="mod-actions"><label class="switch"><input type="checkbox" id="sw-vision" onchange="toggleMod('vision', this.checked)" /><span class="slider"></span></label><button class="log-btn" onclick="showLog('vision')">日志</button></div>
+  </div>
+  <div class="mod-card" id="mc-autonomy">
+    <div class="mod-info"><div class="mod-title"><span class="dot"></span>决策与底盘</div><div class="mod-desc" id="md-autonomy">FSM + 25cm防撞</div></div>
+    <div class="mod-actions"><label class="switch"><input type="checkbox" id="sw-autonomy" onchange="toggleMod('autonomy', this.checked)" /><span class="slider"></span></label><button class="log-btn" onclick="showLog('autonomy')">日志</button></div>
+  </div>
+  <div class="mod-card" id="mc-voice">
+    <div class="mod-info"><div class="mod-title"><span class="dot"></span>AI 语音交互</div><div class="mod-desc" id="md-voice">CI1302 + ASR/TTS</div></div>
+    <div class="mod-actions"><label class="switch"><input type="checkbox" id="sw-voice" onchange="toggleMod('voice', this.checked)" /><span class="slider"></span></label><button class="log-btn" onclick="showLog('voice')">日志</button></div>
+  </div>
+  <div class="mod-card" id="mc-bag_record">
+    <div class="mod-info"><div class="mod-title"><span class="dot"></span>数据录制</div><div class="mod-desc" id="md-bag_record">ros2 bag 回放源</div></div>
+    <div class="mod-actions"><label class="switch"><input type="checkbox" id="sw-bag_record" onchange="toggleMod('bag_record', this.checked)" /><span class="slider"></span></label><button class="log-btn" onclick="showLog('bag_record')">日志</button></div>
+  </div>
+  <div class="mod-all">
+    <button class="btn active" onclick="toggleMod('all', true)">一键全开</button>
+    <button class="btn" onclick="toggleMod('all', false)">一键全停</button>
+  </div>
+</section>
+
+<div class="alert-banner" id="alert-banner"></div>
+<div class="modal-bg" id="log-modal" onclick="if(event.target===this)this.style.display='none'">
+  <div class="modal-box">
+    <div class="card-header"><span id="log-title">模块日志</span><button class="btn" onclick="document.getElementById('log-modal').style.display='none'">关闭</button></div>
+    <pre id="log-body"></pre>
+  </div>
+</div>
+
+<main>
+  <!-- Section 1: Map & 16:9 Full-Bleed Vision Feed -->
+  <div class="row-2">
+    <section class="card">
+      <div class="card-header">
+        <span>2D SLAM 占据栅格地图 · 实时激光点云 · 防撞警戒扇区</span>
+        <span class="mono" id="uart-mode">UART: --</span>
+      </div>
+      <div class="canvas-wrap">
+        <canvas id="mapCanvas"></canvas>
+        <div class="hud-tl">
+          <span>位姿 <b id="v-pose">--</b></span>
+          <span>正方向 <b id="v-yaw">0.0°</b></span>
+          <span>速度 <b id="v-cmd">0.00 / 0.00</b></span>
+          <span>偏移 <b id="v-off">0 px</b></span>
+        </div>
+        <div class="hud-br">
+          <button class="btn" onclick="zoomMap(1.2)">＋</button>
+          <button class="btn" onclick="zoomMap(0.82)">－</button>
+          <button class="btn" id="reset-view">重置视图</button>
+        </div>
+      </div>
+      <div class="slam-note" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;">
+        <div>
+          <b>一键融合建图：</b>雷达+深度+C63A IMU 融合（Foxglove 地址：<code>ws://10.162.229.156:8765</code>）｜3D 点云：<code>rviz2</code> → <code>/cloud_map</code>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn primary" style="padding:4px 10px;font-size:12px;" onclick="oneClickEkfSlam()">一键开启 EKF 融合扫描建图</button>
+          <button class="btn" style="padding:4px 10px;font-size:12px;border-color:#16a34a;color:#15803d;" onclick="saveCurrentMap()">保存当前地图</button>
+          <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="toggleMod('slam', false)">停止建图</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <span>Orbbec 深度相机 · YOLOv8n 交通识别 + 深度测距 (16:9)</span>
+        <span id="v-backends" style="color:var(--muted);font-weight:500;">--</span>
+      </div>
+      <div class="video-wrap">
+        <img src="/video_feed" alt="Vision Stream" />
+        <div class="vid-hud">
+          <span>检测目标 <b id="v-yolo" style="color:var(--accent);">0</b></span>
+          <span id="v-vid-fps">FPS: --</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Section 1.5: Onboard CSI CAM1 Stream + Usage Notes -->
+  <div class="row-equal">
+    <section class="card">
+      <div class="card-header">
+        <span>板载 CAM1 (CSI) · 高帧率 TensorRT 车道线巡线 (16:9)</span>
+        <span style="display:flex;gap:6px;align-items:center;">
+          <span id="csi-badge" class="badge">检测中...</span>
+          <button class="btn" id="csi-flip-btn" onclick="toggleCsiFlip()" style="padding:3px 8px;font-size:11px;">翻转180°</button>
+          <button class="btn" onclick="reconnectCsi()" style="padding:3px 8px;font-size:11px;">重连</button>
+        </span>
+      </div>
+      <div class="video-wrap">
+        <img id="csi-img" src="/video_feed_csi" alt="Onboard CSI CAM1 Stream" />
+        <div class="vid-hud">
+          <span id="csi-sid">CSI: --</span>
+          <span id="csi-fps">FPS: --</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <span>操作注释与调试指南（3D 点云 · 双摄像头 · 快捷键）</span>
+        <span style="color:var(--muted);font-weight:500;">Jetson Orin Nano Super</span>
+      </div>
+      <div class="guide-list">
+        <div class="guide-item">
+          <b>1. 3D 彩色点云实时查看（RViz2）：</b>在顶部「2D 雷达建图」卡片点击切换 <b>深度+雷达融合</b> 后，在 Jetson 桌面终端运行 <code>rviz2</code>，将 Fixed Frame 设为 <code>map</code>，点击左下角 Add 添加 <code>PointCloud2</code>，并将 Topic 选择为 <code>/cloud_map</code>，即可实时观看 3D 彩色融合点云。
+        </div>
+        <div class="guide-item">
+          <b>2. 双摄像头智能分工（可分别独立开关）：</b><b>板载 CAM1 (CSI)</b> 帧率高、延迟低，专职 <b>TensorRT FP16 高速车道线巡线</b>；<b>Orbbec 深度相机 (USB)</b> 专职 <b>YOLOv8n 交通灯/标志/障碍物识别 + 深度图真实测距</b>（开启深度+雷达融合时同步输出 3D 点云，自动共享话题零冲突）。
+        </div>
+        <div class="guide-item">
+          <b>3. 建图双子模式说明：</b><b>普通SLAM</b>（LD06 + rf2o + slam_toolbox，轻量低功耗）；<b>深度+雷达融合</b>（Astra Pro + LD06 + RTAB-Map，支持 3D 避障栅格与视觉回环修正），运行中点击按钮会自动热重启切换。
+        </div>
+        <div class="guide-item">
+          <b>4. 遥控与语音快捷操作：</b>键盘 <code>W/A/S/D</code> 手动遥控、<code>Space</code> 一键急停；AI 语音副驾默认开启「免唤醒实时对话」，展厅环境嘈杂时可在下方一键切回唤醒词（“小创小创”）模式。
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Section 2: Autonomous Driving FSM Pipeline -->
+  <section class="card">
+    <div class="card-header">
+      <span>自动驾驶决策状态机 (FSM) &amp; 底盘 UART 实时帧</span>
+      <span class="mono" id="v-uart">TX: --</span>
+    </div>
+    <div class="fsm-bar">
+      <div class="fsm-node" id="fsm-MANUAL">MANUAL<br/>手动模式</div>
+      <div class="fsm-node" id="fsm-CRUISE">CRUISE<br/>自动巡线</div>
+      <div class="fsm-node" id="fsm-WAIT_LIGHT">WAIT_LIGHT<br/>红灯停车</div>
+      <div class="fsm-node" id="fsm-OBSTACLE_AVOID">AVOID<br/>障碍绕行</div>
+      <div class="fsm-node" id="fsm-EMERGENCY_BRAKE">LIDAR_STOP<br/>防撞刹停</div>
+      <div class="fsm-node" id="fsm-E_STOP">E_STOP<br/>一键急停</div>
+    </div>
+    <div class="info-strip">
+      <span id="v-reason">决策原因：--</span>
+      <span class="mic-meter">
+        <span id="v-voice" style="color:var(--muted);font-weight:600;">语音待命</span>
+        <span class="mic-track"><span class="mic-fill" id="mic-fill"></span></span>
+        <span class="mono" id="v-voice-hex">--</span>
+      </span>
+    </div>
+  </section>
+
+
+  <!-- Section 2.5: Hardware UART (/dev/ttyTHS1) Live TX/RX Debugger -->
+  <section class="card" id="uart-debug-card">
+    <div class="card-header">
+      <span>底盘 Type-C / 串口实时收发调试（支持 Type-C USB / Gadget / GPIO UART 自由切换）</span>
+      <span style="display:flex;gap:8px;align-items:center;">
+        <span id="uart-hw-badge" class="badge">检测中...</span>
+        <span class="mono" style="font-size:12px;color:#2563eb;">TX: <b id="uart-tx-cnt">0</b></span>
+        <span class="mono" style="font-size:12px;color:#16a34a;">RX: <b id="uart-rx-cnt">0</b></span>
+      </span>
+    </div>
+    <div class="c63a-live-grid" id="c63a-live-grid">
+      <div class="c63a-metric"><div class="lbl">底盘模式 / 电池电压</div><div class="val" id="c63a-mode-v">-- · -- V</div></div>
+      <div class="c63a-metric"><div class="lbl">IMU 陀螺仪 Gyro (rad/s)</div><div class="val" id="c63a-gyro">0.000, 0.000, 0.000</div></div>
+      <div class="c63a-metric"><div class="lbl">IMU 加速度 Acc (m/s²)</div><div class="val" id="c63a-acc">0.000, 0.000, 0.000</div></div>
+      <div class="c63a-metric"><div class="lbl">已收帧统计 (IMU / 状态 / 旧帧)</div><div class="val" id="c63a-cnts">0 / 0 / 0</div></div>
+    </div>
+    <div class="uart-proto-bar">
+      <b>下行协议格式（11 字节 · 115200 8N1）：</b>
+      <code>7B</code>(帧头) | <code>State</code>(状态: 00待机/01手动/02巡线/03避障/FF急停) | <code>Flags</code>(标志: 03使能/08急停) | <code>Vx</code>(速度 int16 大端 mm/s) | <code>Vy</code>(保留 00 00) | <code>Steer</code>(舵机 int16 大端 0.1°) | <code>BCC</code>(前9字节异或) | <code>7D</code>(帧尾)
+    </div>
+    <div class="uart-builder">
+      <label>状态
+        <select id="ub-state" class="inp" style="width:auto;padding:4px 6px;" onchange="updateUartPreview()">
+          <option value="0">00 待机停车</option>
+          <option value="1" selected>01 手动遥控</option>
+          <option value="2">02 自动巡线</option>
+          <option value="3">03 避障绕行</option>
+          <option value="255">FF 急停 E-STOP</option>
+        </select>
+      </label>
+      <label>标志
+        <select id="ub-flags" class="inp" style="width:auto;padding:4px 6px;" onchange="updateUartPreview()">
+          <option value="3" selected>03 电机+舵机使能</option>
+          <option value="2">02 仅舵机使能</option>
+          <option value="0">00 全部失能</option>
+          <option value="8">08 急停锁死</option>
+        </select>
+      </label>
+      <label>速度(mm/s)
+        <input id="ub-vx" type="number" class="inp" style="width:78px;padding:4px 6px;" value="0" step="50" min="-1000" max="1000" oninput="updateUartPreview()" />
+      </label>
+      <label>舵机(0.1°)
+        <input id="ub-steer" type="number" class="inp" style="width:78px;padding:4px 6px;" value="0" step="50" min="-450" max="450" oninput="updateUartPreview()" />
+      </label>
+      <span class="uart-preview" id="ub-preview">7B 01 03 00 00 00 00 00 00 79 7D</span>
+      <button class="btn primary" onclick="uartSendStructured()">发送此帧</button>
+      <button class="btn" onclick="uartQuick(0,3,0,0)">零速停车</button>
+      <button class="btn" onclick="uartQuick(1,2,0,150)">舵机左+15°</button>
+      <button class="btn" onclick="uartQuick(1,2,0,0)">舵机回正</button>
+      <button class="btn" onclick="uartQuick(1,2,0,-150)">舵机右-15°</button>
+      <button class="btn danger" onclick="uartQuick(255,8,0,0)">急停帧</button>
+    </div>
+    <div class="uart-toolbar">
+      <select id="uart-port-sel" class="inp" style="width:auto;min-width:210px;padding:5px 8px;" onchange="uartSwitchPort()"></select>
+      <select id="uart-baud-sel" class="inp" style="width:auto;padding:5px 8px;" onchange="uartSwitchPort()">
+        <option value="115200" selected>115200</option>
+        <option value="9600">9600</option>
+        <option value="57600">57600</option>
+        <option value="230400">230400</option>
+        <option value="921600">921600</option>
+      </select>
+      <button class="btn" onclick="uartSwitchPort('auto')" title="自动优先识别插入的 Type-C 串口">自动识别Type-C</button>
+      <button class="btn primary" onclick="uartSendChassis()">发送底盘测试帧 (12B)</button>
+      <button class="btn" onclick="uartSendBurst()">连续环回测试 (5帧)</button>
+      <select id="uart-send-mode" class="inp" style="width:auto;padding:5px 8px;">
+        <option value="hex">HEX</option>
+        <option value="ascii">ASCII</option>
+      </select>
+      <input id="uart-send-inp" class="inp" style="flex:1;min-width:220px;" placeholder="输入 HEX (如 AA 55 01 05 64 00 00 00 01 61 0D 0A) 或 ASCII 文本..." onkeydown="if(event.key==='Enter')uartSendCustom()" />
+      <button class="btn" onclick="uartSendCustom()">发送</button>
+      <button class="btn" id="uart-per-btn" onclick="uartPeriodic()">定时发送(100ms)</button>
+      <button class="btn" onclick="uartClear()">清空</button>
+    </div>
+    <div class="uart-log-box" id="uart-log-box">
+      <div style="color:var(--muted);padding:10px 0;text-align:center;">等待 UART 收发数据... 点击上方「发送底盘测试帧」或「连续环回测试」查看实时 TX/RX</div>
+    </div>
+  </section>
+
+  <!-- Section 3: Drive Control + Live Parameter Tuning (Flat, No Tabs) -->
+  <div class="row-equal">
+    <section class="card">
+      <div class="card-header">
+        <span>驾驶控制 (支持键盘 W/A/S/D 与 Space 急停)</span>
+      </div>
+      <div class="card-body">
+        <div class="drive-grid">
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;gap:8px;">
+              <button class="btn" id="btn-manual" style="flex:1;padding:9px;" onclick="setMode('MANUAL')">手动模式</button>
+              <button class="btn" id="btn-auto" style="flex:1;padding:9px;" onclick="setMode('AUTO')">自动驾驶 (AUTO)</button>
+            </div>
+            <button class="btn estop" id="btn-estop" onclick="toggleEstop()">红色一键急停 (SPACE)</button>
+            <div class="mini-stats">
+              <div class="stat"><div class="l">前方雷达最近距离</div><div class="v" id="d-front">-- cm</div></div>
+              <div class="stat"><div class="l">防撞强制刹停阈值</div><div class="v" id="d-stop">25 cm</div></div>
+            </div>
+          </div>
+          <div class="dpad">
+            <div></div>
+            <button class="btn" onmousedown="drive(0.3,0)" onmouseup="drive(0,0)" ontouchstart="drive(0.3,0)" ontouchend="drive(0,0)">▲<br/>W</button>
+            <div></div>
+            <button class="btn" onmousedown="drive(0.2,0.8)" onmouseup="drive(0,0)" ontouchstart="drive(0.2,0.8)" ontouchend="drive(0,0)">◀<br/>A</button>
+            <button class="btn" onclick="drive(0,0)">■<br/>停</button>
+            <button class="btn" onmousedown="drive(0.2,-0.8)" onmouseup="drive(0,0)" ontouchstart="drive(0.2,-0.8)" ontouchend="drive(0,0)">▶<br/>D</button>
+            <div></div>
+            <button class="btn" onmousedown="drive(-0.2,0)" onmouseup="drive(0,0)" ontouchstart="drive(-0.2,0)" ontouchend="drive(0,0)">▼<br/>S</button>
+            <div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <span>在线实时调参</span>
+        <button class="btn primary" onclick="pushParams(true)">保存参数到配置</button>
+      </div>
+      <div class="card-body">
+        <div class="slider-row"><span>ROI 顶边比例</span><input id="p-roi" type="range" min="0.35" max="0.75" step="0.02" value="0.56" oninput="pushParams(false)" /><span id="lv-roi">0.56</span></div>
+        <div class="slider-row"><span>车道分割阈值</span><input id="p-thr" type="range" min="0.15" max="0.80" step="0.02" value="0.45" oninput="pushParams(false)" /><span id="lv-thr">0.45</span></div>
+        <div class="slider-row"><span>PID 转向 Kp</span><input id="p-kp" type="range" min="0.2" max="3.0" step="0.1" value="1.2" oninput="pushParams(false)" /><span id="lv-kp">1.2</span></div>
+        <div class="slider-row"><span>基准速度 m/s</span><input id="p-spd" type="range" min="0.10" max="0.60" step="0.05" value="0.25" oninput="pushParams(false)" /><span id="lv-spd">0.25</span></div>
+        <div class="slider-row"><span>防撞刹停 cm</span><input id="p-stp" type="range" min="15" max="60" step="5" value="25" oninput="pushParams(false)" /><span id="lv-stp">25</span></div>
+        <div class="slider-row"><span>YOLO 置信度</span><input id="p-yc" type="range" min="0.20" max="0.80" step="0.05" value="0.35" oninput="pushParams(false)" /><span id="lv-yc">0.35</span></div>
+        <div id="save-msg" style="font-size:12px;color:#15803d;font-weight:600;min-height:16px;"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Section 4: AI Voice Copilot + Offline CI1302 Commands & Custom Rules (Flat, No Tabs) -->
+  <div class="row-equal">
+    <section class="card">
+      <div class="card-header">
+        <span>AI 语音副驾（有网云端 DeepSeek · 断网自动切本地）</span>
+        <span style="display:flex;gap:6px;align-items:center;">
+          <span id="ai-mode-badge" class="badge">检测中...</span>
+          <button class="chip ctl" id="btn-always" onclick="toggleAlwaysListen()">🎙 免唤醒实时: 开</button>
+          <button class="log-btn" onclick="postJson('/api/chat/clear',{})">清空记录</button>
+          <button class="log-btn" onclick="toggleAiCfg()">API 设置</button>
+        </span>
+      </div>
+      <div class="card-body">
+        <div class="ai-cfg" id="ai-cfg">
+          <input id="ai-url" placeholder="云端 Base URL" />
+          <input id="ai-key" type="password" placeholder="云端 API Key" />
+          <input id="ai-cmodel" placeholder="云端模型 (deepseek-chat)" />
+          <input id="ai-omodel" placeholder="本地 Ollama 模型" />
+          <button class="btn primary" style="grid-column:span 2;" onclick="saveAiCfg()">保存并检测网络</button>
+        </div>
+        <div class="tts-bar">
+          <div class="tts-field">
+            <span style="color:var(--muted);">语音音色</span>
+            <select id="tts-voice" onchange="pushTtsCfg()">
+              <option value="zh-CN-XiaoxiaoNeural">☁ 晓晓 (云端温暖女声)</option>
+              <option value="zh-CN-YunxiNeural">☁ 云希 (云端阳光男声)</option>
+              <option value="zh-CN-YunjianNeural">☁ 云健 (云端播音男声)</option>
+              <option value="zh-CN-XiaoyiNeural">☁ 晓伊 (云端活泼女声)</option>
+              <option value="zh-CN-liaoning-XiaobeiNeural">☁ 晓北 (云端东北方言)</option>
+              <option value="zh-CN-shaanxi-XiaoniNeural">☁ 晓妮 (云端陕西方言)</option>
+              <option value="local-fast">⚡ 本地离线女声 (断网备用)</option>
+            </select>
+          </div>
+          <div class="tts-field">
+            <span style="color:var(--muted);">播报音量 <b id="lv-tvol" style="color:var(--accent);">45%</b></span>
+            <input id="tts-vol" type="range" min="0" max="100" step="5" value="45" oninput="pushTtsCfg()" />
+          </div>
+          <div class="tts-field">
+            <span style="color:var(--muted);">语速 <b id="lv-trate" style="color:var(--accent);">+10%</b></span>
+            <input id="tts-rate" type="range" min="-30" max="40" step="5" value="10" oninput="pushTtsCfg()" />
+          </div>
+          <div style="display:flex;flex-direction:column;gap:5px;align-items:flex-end;">
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-weight:600;"><input id="tts-en" type="checkbox" checked onchange="pushTtsCfg()" />朗读</label>
+            <button class="log-btn" onclick="postJson('/api/tts/test',{})">试听</button>
+          </div>
+        </div>
+        <div class="ai-log" id="ai-log">
+          <div class="ai-msg a">喊“小创小创”即可连续对话，或直接在此输入提问并控制小车。</div>
+        </div>
+        <div class="chip-row">
+          <button class="chip" onclick="askAi('汇报一下当前路况和小车状态')">汇报路况</button>
+          <button class="chip ctl" onclick="askAi('前面安全吗？安全就开启自动驾驶')">安全则自动驾驶</button>
+          <button class="chip warn" onclick="askAi('立刻停车')">立刻停车</button>
+        </div>
+        <div class="ai-input-row">
+          <input id="ai-input" placeholder="输入问题按回车发送..." onkeydown="if(event.key==='Enter')askAi()" />
+          <button class="btn primary" onclick="askAi()">发送</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <span>离线语音词库 &amp; 自定义规则（唤醒词：小创小创）</span>
+      </div>
+      <div class="card-body">
+        <div>
+          <div class="v-group-title">模块硬件音量与播报开关</div>
+          <div class="chip-row">
+            <button class="chip" onclick="sendVoice('vol_min')">最小音量</button>
+            <button class="chip" onclick="sendVoice('vol_down')">减小</button>
+            <button class="chip" onclick="sendVoice('vol_mid')">中等</button>
+            <button class="chip" onclick="sendVoice('vol_up')">增大</button>
+            <button class="chip" onclick="sendVoice('unmute')">开启播报</button>
+            <button class="chip warn" onclick="sendVoice('mute')">关闭播报</button>
+          </div>
+        </div>
+        <div>
+          <div class="v-group-title">离线控制词 &amp; 赛道真人播报词</div>
+          <div class="chip-row">
+            <button class="chip ctl" onclick="sendVoice('开启巡线功能')">开启巡线</button>
+            <button class="chip ctl" onclick="sendVoice('开启避障功能')">开启避障</button>
+            <button class="chip warn" onclick="sendVoice('停止')">停止</button>
+            <button class="chip" onclick="sendVoice('立正')">立正</button>
+            <button class="chip" onclick="sendVoice('前进')">前进</button>
+            <button class="chip" onclick="sendVoice('后退')">后退</button>
+            <button class="chip" onclick="sendVoice('左转')">左转</button>
+            <button class="chip" onclick="sendVoice('右转')">右转</button>
+            <button class="chip" onclick="sendVoice('welcome')">播:欢迎你</button>
+            <button class="chip" onclick="sendVoice('obstacle')">播:障碍物</button>
+            <button class="chip" onclick="sendVoice('red_light')">播:红灯</button>
+            <button class="chip" onclick="sendVoice('green_light')">播:绿灯</button>
+            <button class="chip" onclick="sendVoice('parked')">播:泊车</button>
+          </div>
+        </div>
+        <div>
+          <div class="v-group-title">自定义离线发送 &amp; 回复规则</div>
+          <div class="cv-form">
+            <input id="cv-name" placeholder="规则名" />
+            <input id="cv-tx" placeholder="Hex帧" value="AA 55 00 66 FB" />
+            <select id="cv-act">
+              <option value="NONE">无动作</option>
+              <option value="AUTO">自动巡线</option>
+              <option value="E_STOP">一键急停</option>
+              <option value="MANUAL">手动模式</option>
+              <option value="FORWARD">前进</option>
+            </select>
+            <select id="cv-reply">
+              <option value="AA 55 FF 0F FB|欢迎你">回:欢迎你</option>
+              <option value="AA 55 FF 07 FB|重新出发">回:重新出发</option>
+              <option value="AA 55 FF 05 FB|前方有障碍物">回:有障碍物</option>
+              <option value="AA 55 FF 0B FB|识别到红灯">回:红灯</option>
+              <option value="AA 55 FF 0C FB|识别到绿灯">回:绿灯</option>
+              <option value="AA 55 FF 0A FB|识别到停车">回:停车</option>
+              <option value="AA 55 FF 06 FB|完成泊车">回:完成泊车</option>
+              <option value="|不播报">回:不播报</option>
+            </select>
+            <button class="btn primary" onclick="addCustomRule()">保存</button>
+          </div>
+          <div class="cv-list" id="cv-list" style="margin-top:8px;"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const canvas = document.getElementById('mapCanvas');
+const ctx = canvas.getContext('2d');
+let view = { scale: 55, ox: 0, oy: 0 };
+let dragging = false, lastX = 0, lastY = 0;
+let mapImg = null, mapVersion = -1, latest = null, estopState = false;
+let paramsInited = false, aiCfgInited = false, ttsInited = false, lastAiMsgCount = 0;
+let modBusy = {}, manualAlert = '', customRules = [];
+
+function zoomMap(factor) { view.scale = Math.max(10, Math.min(260, view.scale * factor)); }
+function resize() {
+  const r = canvas.parentElement.getBoundingClientRect();
+  canvas.width = Math.max(300, Math.floor(r.width));
+  canvas.height = Math.max(220, Math.floor(r.height));
+}
+window.addEventListener('resize', resize); resize();
+document.getElementById('reset-view').onclick = () => { view = { scale: 55, ox: 0, oy: 0 }; };
+canvas.addEventListener('wheel', (e) => { e.preventDefault(); zoomMap(e.deltaY < 0 ? 1.15 : 0.87); });
+canvas.addEventListener('mousedown', (e) => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+window.addEventListener('mouseup', () => { dragging = false; });
+window.addEventListener('mousemove', (e) => { if (!dragging) return; view.ox += e.clientX - lastX; view.oy += e.clientY - lastY; lastX = e.clientX; lastY = e.clientY; });
+
+function w2s(wx, wy) { return [canvas.width / 2 + view.ox + wx * view.scale, canvas.height / 2 + view.oy - wy * view.scale]; }
+
+function draw() {
+  // Light engineering blueprint canvas background
+  ctx.fillStyle = '#e2e8f0'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const step = view.scale;
+  if (step >= 12) {
+    ctx.strokeStyle = 'rgba(100,116,139,0.22)'; ctx.beginPath();
+    for (let x = (canvas.width/2 + view.ox) % step; x < canvas.width; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); }
+    for (let y = (canvas.height/2 + view.oy) % step; y < canvas.height; y += step) { ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); }
+    ctx.stroke();
+  }
+  if (latest && latest.map && latest.map.available && mapImg && mapImg.complete) {
+    const m = latest.map;
+    const [sx, sy] = w2s(m.origin_x, m.origin_y + m.height * m.resolution);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(mapImg, sx, sy, m.width * m.resolution * view.scale, m.height * m.resolution * view.scale);
+  }
+  let px = 0, py = 0, pyaw = 0;
+  if (latest && latest.pose && latest.pose.available) { px = latest.pose.x; py = latest.pose.y; pyaw = latest.pose.yaw; }
+
+  const [rx, ry] = w2s(px, py);
+  const stopM = (latest && latest.params) ? (latest.params.stop_dist_m || 0.25) : 0.25;
+  const brakeOn = latest && latest.autonomy && latest.autonomy.lidar_brake;
+  ctx.save(); ctx.translate(rx, ry); ctx.rotate(-pyaw);
+  ctx.fillStyle = brakeOn ? 'rgba(220,38,38,0.38)' : 'rgba(220,38,38,0.14)';
+  ctx.strokeStyle = brakeOn ? '#dc2626' : 'rgba(220,38,38,0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(0, 0);
+  ctx.arc(0, 0, stopM * view.scale, -35 * Math.PI / 180, 35 * Math.PI / 180);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.restore();
+
+  if (latest && latest.scan && latest.scan.points) {
+    const c = Math.cos(pyaw), s = Math.sin(pyaw);
+    ctx.fillStyle = '#0284c7';
+    for (const pt of latest.scan.points) {
+      const [sx, sy] = w2s(px + pt[0]*c - pt[1]*s, py + pt[0]*s + pt[1]*c);
+      ctx.fillRect(sx - 1.5, sy - 1.5, 3, 3);
+    }
+  }
+  // 雷达正方向 (+X) 实时射线、坐标轴与醒目箭头
+  ctx.save(); ctx.translate(rx, ry); ctx.rotate(-pyaw);
+  const rayLen = Math.max(48, Math.min(180, 1.2 * view.scale));
+  // 正前方虚线射线 (1.2m)
+  ctx.strokeStyle = '#ea580c';
+  ctx.lineWidth = 2.2;
+  ctx.setLineDash([6, 4]);
+  ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(rayLen, 0); ctx.stroke();
+  ctx.setLineDash([]);
+  // 射线末端箭头
+  ctx.fillStyle = '#ea580c';
+  ctx.beginPath();
+  ctx.moveTo(rayLen + 9, 0); ctx.lineTo(rayLen - 3, -5.5); ctx.lineTo(rayLen - 3, 5.5);
+  ctx.closePath(); ctx.fill();
+  // 左侧 +Y 短辅助轴（绿色）
+  ctx.strokeStyle = '#16a34a'; ctx.lineWidth = 1.8;
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -24); ctx.stroke();
+  // 雷达本体外圈 + 高对比朝向箭头
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.strokeStyle = '#ea580c'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(0, 0, 11, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#ea580c';
+  ctx.beginPath(); ctx.moveTo(15, 0); ctx.lineTo(-7, -7.5); ctx.lineTo(-3, 0); ctx.lineTo(-7, 7.5); ctx.closePath(); ctx.fill();
+  ctx.restore();
+
+  // 正前方文字标签（保持水平正向可读）
+  const fx = rx + Math.cos(-pyaw) * (rayLen + 22);
+  const fy = ry + Math.sin(-pyaw) * (rayLen + 22);
+  ctx.font = '700 11px sans-serif';
+  ctx.fillStyle = '#c2410c';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('正前', fx, fy);
+
+  // 右上角实时航向罗盘 HUD
+  const cx = canvas.width - 42, cy = 42, cr = 26;
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(cx, cy, cr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.font = '700 9px sans-serif'; ctx.fillStyle = '#64748b'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('+X', cx + cr - 8, cy);
+  ctx.fillText('+Y', cx, cy - cr + 8);
+  ctx.translate(cx, cy); ctx.rotate(-pyaw);
+  ctx.fillStyle = '#ea580c';
+  ctx.beginPath(); ctx.moveTo(cr - 7, 0); ctx.lineTo(-6, -5); ctx.lineTo(-3, 0); ctx.lineTo(-6, 5); ctx.closePath(); ctx.fill();
+  ctx.restore();
+
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+async function postJson(url, obj) {
+  return fetch(url, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(obj) });
+}
+
+let alwaysListenState = true;
+function toggleAlwaysListen() {
+  alwaysListenState = !alwaysListenState;
+  postJson('/api/voice', { text: alwaysListenState ? '__ALWAYS_ON__' : '__ALWAYS_OFF__' });
+}
+
+function sendVoice(text) { postJson('/api/voice', { text }); }
+function setMode(m) { postJson('/api/control', { mode: m }); }
+function toggleEstop() { estopState = !estopState; postJson('/api/control', { estop: estopState }); }
+function drive(lin, ang) { postJson('/api/control', { mode: 'MANUAL', linear: lin, angular: ang }); }
+
+function showLog(name) {
+  const m = latest && latest.modules ? latest.modules[name] : null;
+  document.getElementById('log-title').textContent = (m ? m.label : name) + ' — 最近日志';
+  const lines = (m && m.recent_logs && m.recent_logs.length) ? m.recent_logs.join('\n') : '(暂无日志输出)';
+  document.getElementById('log-body').textContent = (m && m.error_msg ? ('[诊断] ' + m.error_msg + '\n\n') : '') + lines;
+  document.getElementById('log-modal').style.display = 'flex';
+}
+
+async function uartSwitchPort(forcePort) {
+  const port = forcePort || document.getElementById('uart-port-sel').value;
+  const baud = parseInt(document.getElementById('uart-baud-sel').value || '115200', 10);
+  const r = await postJson('/api/uart/port', { port, baud });
+  const d = await r.json();
+  if (!d.ok && d.error) manualAlert = '切换 Type-C/串口失败：' + d.error;
+}
+function buildV2Hex(st, fl, vx, steer) {
+  const toI16 = v => { const n = Math.max(-32768, Math.min(32767, parseInt(v||0,10))); const u = n < 0 ? 65536 + n : n; return [(u >> 8) & 0xFF, u & 0xFF]; };
+  const [vxH, vxL] = toI16(vx);
+  const [sH, sL] = toI16(steer);
+  const body = [0x7B, st & 0xFF, fl & 0xFF, vxH, vxL, 0, 0, sH, sL];
+  let bcc = 0; for (const b of body) bcc ^= b;
+  const full = [...body, bcc, 0x7D];
+  return full.map(x => x.toString(16).toUpperCase().padStart(2, '0')).join(' ');
+}
+function updateUartPreview() {
+  const st = parseInt(document.getElementById('ub-state').value, 10);
+  const fl = parseInt(document.getElementById('ub-flags').value, 10);
+  const vx = parseInt(document.getElementById('ub-vx').value || '0', 10);
+  const steer = parseInt(document.getElementById('ub-steer').value || '0', 10);
+  const hex = buildV2Hex(st, fl, vx, steer);
+  const el = document.getElementById('ub-preview');
+  if (el) el.textContent = hex;
+  return { st, fl, vx, steer, hex };
+}
+async function uartSendStructured() {
+  const { st, fl, vx, steer } = updateUartPreview();
+  const r = await postJson('/api/uart/send', { mode: 'structured', state: st, flags: fl, vx, vy: 0, steer });
+  const d = await r.json();
+  if (!d.ok && d.error) manualAlert = 'UART 发送失败：' + d.error;
+}
+async function uartQuick(st, fl, vx, steer) {
+  document.getElementById('ub-state').value = String(st);
+  document.getElementById('ub-flags').value = String(fl);
+  document.getElementById('ub-vx').value = String(vx);
+  document.getElementById('ub-steer').value = String(steer);
+  await uartSendStructured();
+}
+async function uartSendChassis() {
+  const r = await postJson('/api/uart/send', { mode: 'chassis', lin: 150, ang: -50, flags: 1 });
+  const d = await r.json();
+  if (!d.ok && d.error) manualAlert = 'UART 发送失败：' + d.error;
+}
+async function uartSendBurst() {
+  const r = await postJson('/api/uart/send', { mode: 'burst', count: 5 });
+  const d = await r.json();
+  if (!d.ok && d.error) manualAlert = 'UART 环回测试失败：' + d.error;
+}
+async function uartSendCustom() {
+  const mode = document.getElementById('uart-send-mode').value;
+  const inp = document.getElementById('uart-send-inp');
+  const data = inp.value.trim();
+  if (!data) return;
+  const r = await postJson('/api/uart/send', { mode, data });
+  const d = await r.json();
+  if (!d.ok && d.error) manualAlert = 'UART 发送失败：' + d.error;
+  else inp.value = '';
+}
+async function uartPeriodic() {
+  const um = (latest && latest.uart_mon) || {};
+  if (um.periodic) { await postJson('/api/uart/periodic', {action:'stop'}); return; }
+  const v = document.getElementById('uart-send-inp').value.trim() || (document.getElementById('ub-preview') ? document.getElementById('ub-preview').textContent.trim() : '7B 00 03 00 00 00 00 00 00 78 7D');
+  await postJson('/api/uart/periodic', {action:'start', data: v, interval: 0.1});
+}
+async function uartClear() {
+  await postJson('/api/uart/clear', {});
+}
+async function toggleSubVision(subName) {
+  const mods = (latest && latest.modules) || {};
+  const m = mods[subName] || {};
+  const action = m.running ? 'stop' : 'start';
+  const res = await postJson('/api/modules', { module: subName, action });
+  const d = await res.json();
+  if (!d.ok && d.error) manualAlert = '切换摄像头失败：' + d.error;
+}
+async function toggleCsiFlip() {
+  const nextFlip = (window._csiFlip === 2) ? 0 : 2;
+  await fetch('/api/csi/config', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({flip_method: nextFlip}) });
+}
+async function reconnectCsi() {
+  await fetch('/api/csi/config', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({reconnect: true}) });
+  const img = document.getElementById('csi-img');
+  if (img) img.src = '/video_feed_csi?t=' + Date.now();
+}
+async function saveCurrentMap() {
+  const res = await postJson('/api/map/save', {});
+  const d = await res.json();
+  if (d.ok) {
+    alert(`地图已保存！\n文件：${d.yaml}\n尺寸：${d.size}`);
+  } else {
+    alert('保存地图失败：' + (d.error || '未知错误'));
+  }
+}
+async function oneClickEkfSlam() {
+  await setSlamMode('ekf_fusion');
+  const res = await postJson('/api/modules', { module: 'slam', action: 'start' });
+  const d = await res.json();
+  if (!d.ok && d.error) manualAlert = '启动 EKF 融合建图失败：' + d.error;
+}
+async function setSlamMode(mode) {
+  modBusy['slam'] = Date.now() + 3000;
+  manualAlert = '';
+  document.getElementById('sm-normal').className = 'sub-pill' + (mode === 'normal' ? ' active' : '');
+  document.getElementById('sm-rgbd_fusion').className = 'sub-pill' + (mode === 'rgbd_fusion' ? ' active' : '');
+  const smEkf = document.getElementById('sm-ekf_fusion'); if (smEkf) smEkf.className = 'sub-pill' + (mode === 'ekf_fusion' ? ' active' : '');
+  const res = await postJson('/api/modules', { module: 'slam', action: 'set_mode', mode });
+  const data = await res.json();
+  if (!data.ok && data.error) manualAlert = '切换建图模式失败：' + data.error;
+}
+
+async function toggleMod(name, enable) {
+  modBusy[name] = Date.now() + 2200;
+  manualAlert = '';
+  const res = await postJson('/api/modules', { module: name, action: enable ? 'start' : 'stop' });
+  const data = await res.json();
+  if (!data.ok && data.error) {
+    manualAlert = `启动失败：${data.error}`;
+    delete modBusy[name];
+    const sw = document.getElementById('sw-' + name);
+    if (sw) sw.checked = false;
+  }
+}
+
+function pushParams(save) {
+  const payload = {
+    roi_top_ratio: parseFloat(document.getElementById('p-roi').value),
+    mask_thresh: parseFloat(document.getElementById('p-thr').value),
+    kp: parseFloat(document.getElementById('p-kp').value),
+    base_speed: parseFloat(document.getElementById('p-spd').value),
+    stop_dist_m: parseFloat(document.getElementById('p-stp').value) / 100.0,
+    yolo_conf: parseFloat(document.getElementById('p-yc').value),
+    save: !!save,
+  };
+  document.getElementById('lv-roi').textContent = payload.roi_top_ratio.toFixed(2);
+  document.getElementById('lv-thr').textContent = payload.mask_thresh.toFixed(2);
+  document.getElementById('lv-kp').textContent = payload.kp.toFixed(1);
+  document.getElementById('lv-spd').textContent = payload.base_speed.toFixed(2);
+  document.getElementById('lv-stp').textContent = Math.round(payload.stop_dist_m * 100);
+  document.getElementById('lv-yc').textContent = payload.yolo_conf.toFixed(2);
+  postJson('/api/params', payload).then(() => {
+    if (save) {
+      const el = document.getElementById('save-msg');
+      el.textContent = '✓ 已保存到 config/runtime_params.json';
+      setTimeout(() => { el.textContent = ''; }, 2500);
+    }
+  });
+}
+
+function pushTtsCfg() {
+  const payload = {
+    voice: document.getElementById('tts-voice').value,
+    volume: parseInt(document.getElementById('tts-vol').value, 10),
+    rate: parseInt(document.getElementById('tts-rate').value, 10),
+    enabled: document.getElementById('tts-en').checked,
+  };
+  document.getElementById('lv-tvol').textContent = payload.volume + '%';
+  document.getElementById('lv-trate').textContent = (payload.rate >= 0 ? '+' : '') + payload.rate + '%';
+  postJson('/api/tts/config', payload);
+}
+
+function toggleAiCfg() {
+  const el = document.getElementById('ai-cfg');
+  el.style.display = (el.style.display === 'grid') ? 'none' : 'grid';
+}
+async function saveAiCfg() {
+  await postJson('/api/ai/config', {
+    cloud_base_url: document.getElementById('ai-url').value.trim(),
+    cloud_api_key: document.getElementById('ai-key').value.trim(),
+    cloud_model: document.getElementById('ai-cmodel').value.trim(),
+    ollama_model: document.getElementById('ai-omodel').value.trim(),
+  });
+  document.getElementById('ai-cfg').style.display = 'none';
+}
+function appendAiMsg(role, text) {
+  const box = document.getElementById('ai-log');
+  const div = document.createElement('div');
+  div.className = 'ai-msg ' + role;
+  div.textContent = text;
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+async function askAi(preset) {
+  const inp = document.getElementById('ai-input');
+  const text = (preset !== undefined ? preset : inp.value).trim();
+  if (!text) return;
+  if (preset === undefined) inp.value = '';
+  try {
+    await postJson('/api/ai/chat', { text });
+  } catch (e) { appendAiMsg('s', '请求失败，请检查服务状态。'); }
+}
+
+async function loadCustomRules() {
+  try {
+    const d = await (await fetch('/api/voice/rules', { cache: 'no-store' })).json();
+    customRules = d.rules || [];
+    renderCustomRules();
+  } catch (e) {}
+}
+function renderCustomRules() {
+  const box = document.getElementById('cv-list');
+  if (!box) return;
+  box.innerHTML = '';
+  customRules.forEach((r, idx) => {
+    const row = document.createElement('div');
+    row.className = 'cv-item';
+    row.innerHTML = `<span><b>${r.name}</b> <span class="mono">[${r.trigger_hex}]</span> → ${r.action} · ${r.reply_label || '无'}</span>`
+      + `<span style="display:flex;gap:4px;"><button class="log-btn" onclick="runCustomRule(${idx})">测试</button><button class="log-btn" onclick="delCustomRule(${idx})">删</button></span>`;
+    box.appendChild(row);
+  });
+}
+async function addCustomRule() {
+  const name = document.getElementById('cv-name').value.trim() || '自定义规则';
+  const trigger_hex = document.getElementById('cv-tx').value.trim().toUpperCase();
+  const action = document.getElementById('cv-act').value;
+  const [reply_hex, reply_label] = document.getElementById('cv-reply').value.split('|');
+  customRules.push({ id: 'r' + Date.now(), name, trigger_hex, action, reply_hex, reply_label });
+  await postJson('/api/voice/rules', { rules: customRules });
+  document.getElementById('cv-name').value = '';
+  renderCustomRules();
+}
+async function delCustomRule(idx) {
+  customRules.splice(idx, 1);
+  await postJson('/api/voice/rules', { rules: customRules });
+  renderCustomRules();
+}
+function runCustomRule(idx) { if (customRules[idx]) postJson('/api/voice', { text: customRules[idx] }); }
+
+window.addEventListener('keydown', (e) => {
+  if (['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)) return;
+  const k = e.key.toLowerCase();
+  if (k === ' ') { e.preventDefault(); toggleEstop(); }
+  else if (k === 'w') drive(0.3, 0);
+  else if (k === 's') drive(-0.2, 0);
+  else if (k === 'a') drive(0.2, 0.8);
+  else if (k === 'd') drive(0.2, -0.8);
+});
+window.addEventListener('keyup', (e) => {
+  if (['w','a','s','d'].includes(e.key.toLowerCase()) && !['INPUT','SELECT'].includes(e.target.tagName)) drive(0, 0);
+});
+
+async function poll() {
+  try {
+    latest = await (await fetch('/api/status', { cache: 'no-store' })).json();
+    const r = latest.rates || {}, au = latest.autonomy || {}, li = latest.lane_info || {}, det = latest.detections || {}, vo = latest.voice || {};
+
+    if (!paramsInited && latest.params) {
+      paramsInited = true;
+      const p = latest.params;
+      document.getElementById('p-roi').value = p.roi_top_ratio; document.getElementById('lv-roi').textContent = p.roi_top_ratio.toFixed(2);
+      document.getElementById('p-thr').value = p.mask_thresh; document.getElementById('lv-thr').textContent = p.mask_thresh.toFixed(2);
+      document.getElementById('p-kp').value = p.kp; document.getElementById('lv-kp').textContent = p.kp.toFixed(1);
+      document.getElementById('p-spd').value = p.base_speed; document.getElementById('lv-spd').textContent = p.base_speed.toFixed(2);
+      document.getElementById('p-stp').value = Math.round(p.stop_dist_m * 100); document.getElementById('lv-stp').textContent = Math.round(p.stop_dist_m * 100);
+      document.getElementById('p-yc').value = p.yolo_conf; document.getElementById('lv-yc').textContent = p.yolo_conf.toFixed(2);
+    }
+    if (!ttsInited && latest.tts_config) {
+      ttsInited = true;
+      const tc = latest.tts_config;
+      document.getElementById('tts-voice').value = tc.voice || 'zh-CN-XiaoxiaoNeural';
+      document.getElementById('tts-vol').value = tc.volume ?? 45; document.getElementById('lv-tvol').textContent = (tc.volume ?? 45) + '%';
+      document.getElementById('tts-rate').value = tc.rate ?? 10; document.getElementById('lv-trate').textContent = ((tc.rate ?? 10) >= 0 ? '+' : '') + (tc.rate ?? 10) + '%';
+      document.getElementById('tts-en').checked = tc.enabled !== false;
+    }
+
+    const bScan = document.getElementById('b-scan');
+    bScan.textContent = `LiDAR: ${r.scan_hz || 0} Hz`; bScan.className = 'badge' + (r.scan_hz > 0 ? ' ok' : '');
+    const bMap = document.getElementById('b-map');
+    bMap.textContent = latest.map.available ? `Map: ${latest.map.width}×${latest.map.height}` : 'Map: 等待';
+    bMap.className = 'badge' + (latest.map.available ? ' ok' : '');
+    const bFront = document.getElementById('b-front');
+    bFront.textContent = au.front_min_cm != null ? `前方: ${au.front_min_cm} cm` : '前方: --';
+    bFront.className = 'badge' + (au.lidar_brake ? ' danger' : (au.front_min_cm != null ? ' ok' : ''));
+    const bLane = document.getElementById('b-lane');
+    bLane.textContent = `视觉: ${li.fps || 0} / ${det.yolo_fps || 0} FPS`;
+    bLane.className = 'badge' + (latest.lane_fresh ? ' ok' : '');
+
+    if (latest.modules) {
+      const nowMs = Date.now();
+      for (const [k, m] of Object.entries(latest.modules)) {
+        const card = document.getElementById('mc-' + k);
+        const sw = document.getElementById('sw-' + k);
+        const desc = document.getElementById('md-' + k);
+        const cls = m.health === 'error' ? ' err' : (m.health === 'warn' ? ' warn' : (m.running ? ' on' : ''));
+        if (card) card.className = 'mod-card' + cls;
+        if (sw && !(modBusy[k] && nowMs < modBusy[k]) && !(modBusy['all'] && nowMs < modBusy['all'])) sw.checked = !!m.running;
+        if (k === 'slam' && m.mode && !(modBusy['slam'] && nowMs < modBusy['slam'])) {
+          const sn = document.getElementById('sm-normal');
+          const sf = document.getElementById('sm-rgbd_fusion');
+          if (sn) sn.className = 'sub-pill' + (m.mode === 'normal' ? ' active' : '');
+          if (sf) sf.className = 'sub-pill' + (m.mode === 'rgbd_fusion' ? ' active' : '');
+        }
+        if (desc) {
+          if (m.error_msg) {
+            desc.className = m.health === 'error' ? 'mod-err' : 'mod-warn';
+            desc.textContent = (m.health === 'error' ? '✖ ' : '⚠ ') + m.error_msg;
+          } else {
+            desc.className = 'mod-desc';
+            desc.textContent = m.running ? ('运行中 · PID ' + (m.pids || []).join(',')) : m.desc;
+          }
+          desc.title = m.error_msg || m.desc;
+        }
+      }
+      const errs = Object.values(latest.modules).filter(m => m.health === 'error' && m.error_msg).map(m => `${m.label}: ${m.error_msg}`);
+      if (manualAlert && !errs.some(e => e.includes(manualAlert))) errs.unshift(manualAlert);
+      const ab = document.getElementById('alert-banner');
+      if (ab) { ab.style.display = errs.length ? 'block' : 'none'; ab.textContent = '⚠ 故障诊断：' + errs.join('  |  '); }
+    }
+
+    if (latest.chat_seq !== undefined && latest.chat_seq !== lastAiMsgCount) {
+      lastAiMsgCount = latest.chat_seq;
+      const box = document.getElementById('ai-log');
+      if (box) {
+        box.innerHTML = '';
+        const list = latest.chat_feed || [];
+        if (list.length === 0) {
+          appendAiMsg('s', '暂无交互记录，喊“小创小创”或输入问题即可实时显示。');
+        } else {
+          for (const m of list) {
+            const div = document.createElement('div');
+            div.className = 'ai-msg ' + (m.role === 'user' ? 'u' : (m.role === 'assistant' ? 'a' : 's'));
+            if (m.role === 'system') {
+              div.textContent = `[${m.time}] ${m.source} ${m.content}`;
+            } else {
+              const meta = document.createElement('span');
+              meta.className = 'ai-meta';
+              meta.textContent = `${m.source} · ${m.time}`;
+              const body = document.createElement('span');
+              body.textContent = m.content;
+              div.appendChild(meta);
+              div.appendChild(body);
+            }
+            box.appendChild(div);
+          }
+          box.scrollTop = box.scrollHeight;
+        }
+      }
+    }
+    if (latest.ai_status) {
+      const ai = latest.ai_status;
+      const b = document.getElementById('ai-mode-badge');
+      if (b) {
+        if (ai.active_mode === 'CLOUD') { b.textContent = '☁ 云端 (DeepSeek)'; b.className = 'badge ok'; }
+        else if (ai.active_mode === 'LOCAL_OLLAMA') { b.textContent = '⚡ 离线 Ollama'; b.className = 'badge warn'; }
+        else { b.textContent = '🛡 离线本地兜底'; b.className = 'badge'; }
+      }
+      if (!aiCfgInited && ai.config) {
+        aiCfgInited = true;
+        document.getElementById('ai-url').value = ai.config.cloud_base_url || '';
+        document.getElementById('ai-key').placeholder = ai.config.has_api_key ? ('已配置: ' + ai.config.cloud_api_key_masked) : '填入云端 API Key';
+        document.getElementById('ai-cmodel').value = ai.config.cloud_model || '';
+        document.getElementById('ai-omodel').value = ai.config.ollama_model || '';
+      }
+    }
+
+    const st = au.fsm_state || 'MANUAL';
+    const bFsm = document.getElementById('b-fsm');
+    bFsm.textContent = `FSM: ${st}`;
+    bFsm.className = 'badge ' + (st === 'CRUISE' ? 'ok' : (st === 'E_STOP' || st === 'EMERGENCY_BRAKE' ? 'danger' : 'warn'));
+    ['MANUAL','CRUISE','WAIT_LIGHT','OBSTACLE_AVOID','EMERGENCY_BRAKE','E_STOP'].forEach(id => {
+      const el = document.getElementById('fsm-' + id);
+      if (el) el.className = 'fsm-node' + (st === id ? (' on-' + id) : '');
+    });
+    document.getElementById('v-reason').textContent = `决策原因：${au.reason || '--'}`;
+    document.getElementById('v-uart').textContent = `TX: ${au.uart_hex || '--'}`;
+    document.getElementById('uart-mode').textContent = `UART: ${au.uart_mode || 'MOCK'}`;
+    
+    if (vo.always_listen !== undefined) {
+      alwaysListenState = !!vo.always_listen;
+      const ba = document.getElementById('btn-always');
+      if (ba) {
+        ba.textContent = alwaysListenState ? '🎙 免唤醒实时: 开' : '🎙 免唤醒实时: 关';
+        ba.className = 'chip' + (alwaysListenState ? ' ctl' : '');
+      }
+    }
+
+    document.getElementById('v-voice').textContent = vo.last_cmd || '语音待命';
+    document.getElementById('v-voice-hex').textContent = vo.last_hex || '--';
+    document.getElementById('mic-fill').style.width = Math.min(100, vo.mic_level || 0) + '%';
+
+    estopState = !!au.estop;
+    const btnE = document.getElementById('btn-estop');
+    btnE.textContent = estopState ? '已急停 · 点击解除 (SPACE)' : '红色一键急停 (SPACE)';
+    btnE.className = 'btn estop' + (estopState ? ' tripped' : '');
+    document.getElementById('btn-manual').className = 'btn' + (au.mode === 'MANUAL' ? ' active' : '');
+    document.getElementById('btn-auto').className = 'btn' + (au.mode === 'AUTO' ? ' active' : '');
+
+    document.getElementById('v-cmd').textContent = `${(au.linear_m_s||0).toFixed(2)} / ${(au.angular_rad_s||0).toFixed(2)}`;
+    document.getElementById('v-pose').textContent = latest.pose.available ? `(${latest.pose.x.toFixed(2)}, ${latest.pose.y.toFixed(2)})` : '--';
+    const deg = latest.pose.available ? (latest.pose.yaw * 180 / Math.PI) : 0;
+    const yEl = document.getElementById('v-yaw');
+    if (yEl) yEl.textContent = latest.pose.available ? `${deg.toFixed(1)}°` : '--';
+    document.getElementById('v-off').textContent = li.offset_px !== undefined ? `${li.offset_px} px` : '--';
+    document.getElementById('d-front').textContent = au.front_min_cm != null ? `${au.front_min_cm} cm` : '-- cm';
+    document.getElementById('d-stop').textContent = `${Math.round((au.stop_dist_cm || 25))} cm`;
+    document.getElementById('v-yolo').textContent = `${(det.items||[]).length} 个` + (det.closest_obstacle_cm != null ? ` (${det.closest_obstacle_cm}cm)` : '');
+    document.getElementById('v-vid-fps').textContent = `YOLO ${det.yolo_fps || 0} FPS` + (det.depth_fused ? ' · 真实深度' : ' · 单目估算');
+    document.getElementById('v-backends').textContent = `${li.backend || '-'} + ${det.yolo_backend || '-'}`;
+    const vsub = (latest.modules && latest.modules.vision && latest.modules.vision.sub) || {};
+    const bCsi = document.getElementById('vc-csi');
+    const bOrb = document.getElementById('vc-orbbec');
+    if (bCsi) bCsi.className = 'sub-pill' + (vsub.csi ? ' active' : '');
+    if (bOrb) bOrb.className = 'sub-pill' + (vsub.orbbec ? ' active' : '');
+        const um = latest.uart_mon || {};
+    const uBadge = document.getElementById('uart-hw-badge');
+    if (uBadge) {
+      if (um.open) {
+        uBadge.textContent = `${um.port} @ ${um.baud}`;
+        uBadge.style.background = '#dcfce7'; uBadge.style.color = '#15803d'; uBadge.style.borderColor = '#86efac';
+      } else {
+        uBadge.textContent = um.error || '串口未打开';
+        uBadge.style.background = '#fef2f2'; uBadge.style.color = '#b91c1c'; uBadge.style.borderColor = '#fecaca';
+      }
+            const c6 = um.c63a || {};
+      const elMV = document.getElementById('c63a-mode-v');
+      if (elMV) {
+        if (c6.active) {
+          const imuTag = c6.imu_valid ? 'IMU✓' : 'IMU✗';
+          const battTag = c6.batt_latch ? ' 欠压锁存!' : '';
+          elMV.textContent = `${c6.mode || '--'} · ${(c6.voltage_v||0).toFixed(2)}V · ${imuTag}${battTag}`;
+          elMV.style.color = c6.batt_latch ? '#dc2626' : '#0f172a';
+          const g = c6.gyro || [0,0,0], a = c6.acc || [0,0,0], cnt = c6.counts || {};
+          document.getElementById('c63a-gyro').textContent = `${g[0].toFixed(3)}, ${g[1].toFixed(3)}, ${g[2].toFixed(3)}`;
+          document.getElementById('c63a-acc').textContent = `${a[0].toFixed(3)}, ${a[1].toFixed(3)}, ${a[2].toFixed(3)}`;
+          document.getElementById('c63a-cnts').textContent = `IMU:${cnt.imu||0} · 状态:${cnt.status||0} · 旧:${cnt.legacy||0}`;
+        } else {
+          elMV.textContent = '等待底盘数据...';
+        }
+      }
+      const pSel = document.getElementById('uart-port-sel');
+      if (pSel && Array.isArray(um.ports)) {
+        const key = um.ports.map(x => x.port).join('|') + '@' + um.port;
+        if (window._uartPortsKey !== key) {
+          window._uartPortsKey = key;
+          pSel.innerHTML = um.ports.map(x => `<option value="${x.port}" ${x.port===um.port?'selected':''}>${x.label}</option>`).join('');
+        }
+      }
+      document.getElementById('uart-tx-cnt').textContent = um.tx_count || 0;
+      const pb = document.getElementById('uart-per-btn'); if (pb) pb.textContent = um.periodic ? `停止定时发送 (已发${um.periodic.sent})` : '定时发送(100ms)';
+      document.getElementById('uart-rx-cnt').textContent = um.rx_count || 0;
+      if (um.seq !== window._uartSeq) {
+        window._uartSeq = um.seq;
+        const box = document.getElementById('uart-log-box');
+        const logs = um.logs || [];
+        if (!logs.length) {
+          box.innerHTML = '<div style="color:var(--muted);padding:10px 0;text-align:center;">暂无收发记录，点击上方按钮发送测试帧</div>';
+        } else {
+          box.innerHTML = logs.map(r => {
+            const cls = r.dir === 'TX' ? 'tx' : 'rx';
+            return `<div class="uart-row ${cls}"><span class="uart-dir">${r.dir}</span><span style="color:#64748b;font-size:11px;">${r.ts}</span><span class="uart-hex">${r.hex}</span><span class="uart-note">${r.note || ''}</span></div>`;
+          }).join('');
+          box.scrollTop = box.scrollHeight;
+        }
+      }
+    }
+    const csi = latest.csi || {};
+    const csiBadge = document.getElementById('csi-badge');
+    if (csiBadge) {
+      if (csi.connected) {
+        csiBadge.textContent = '在线';
+        csiBadge.style.background = '#dcfce7'; csiBadge.style.color = '#15803d'; csiBadge.style.borderColor = '#86efac';
+      } else {
+        csiBadge.textContent = '未连接';
+        csiBadge.style.background = '#fef2f2'; csiBadge.style.color = '#b91c1c'; csiBadge.style.borderColor = '#fecaca';
+      }
+      document.getElementById('csi-sid').textContent = csi.connected ? `CAM1 TRT车道线 · 偏移 ${li.offset_px ?? 0}px` : (csi.error || 'CAM1 已关闭');
+      document.getElementById('csi-fps').textContent = `FPS: ${csi.fps || 0}`;
+      window._csiFlip = csi.flip_method || 0;
+    }
+
+    if (latest.map.available && latest.map.version !== mapVersion) {
+      mapVersion = latest.map.version;
+      const img = new Image(); img.src = `/api/map.png?v=${mapVersion}`; img.onload = () => { mapImg = img; };
+    }
+  } catch (e) {}
+  setTimeout(poll, 200);
+}
+loadCustomRules();
+poll();
+</script>
+</body>
+</html>

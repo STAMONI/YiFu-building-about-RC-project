@@ -1,0 +1,27 @@
+# Jetson Orin Nano Super 统一系统配置
+network:
+  jetson_ethernet_ip: "192.168.50.2"
+  web_viz_port: 8080
+  foxglove_ws_port: 8765
+
+sensors:
+  lidar:
+    model: "LD06"
+    port: "/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0"
+    frame_id: "base_laser"
+    topic: "/scan"
+  camera:
+    active_source: "usb"   # usb | csi
+    usb_device: "/dev/video0"
+    usb_width: 1280
+    usb_height: 720
+    usb_fps: 30
+    csi_sensor_id: 0
+  audio:
+    capture_card: "plughw:0,0"  # JMTek USB PnP Audio Device
+    astra_mic_card: "plughw:1,0"
+
+vision_lane:
+  topic_raw: "/camera/image_raw"
+  topic_overlay: "/lane/image_overlay"
+  topic_info: "/lane/info"

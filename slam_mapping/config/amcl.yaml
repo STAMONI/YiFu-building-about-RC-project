@@ -1,0 +1,13 @@
+amcl:
+  ros__parameters:
+    global_frame_id: map
+    odom_frame_id: odom
+    base_frame_id: base_link
+    scan_topic: /scan_slam
+    tf_broadcast: true
+    transform_tolerance: 0.3
+    min_particles: 500
+    max_particles: 2000
+    update_min_d: 0.10
+    update_min_a: 0.15
+    laser_model_type: likelihood_field

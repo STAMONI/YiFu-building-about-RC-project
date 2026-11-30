@@ -1,0 +1,18 @@
+[
+  {
+    "id": "r1",
+    "name": "语音启动自动巡线并播报出发",
+    "trigger_hex": "AA 55 00 66 FB",
+    "action": "AUTO",
+    "reply_hex": "AA 55 FF 07 FB",
+    "reply_label": "重新出发"
+  },
+  {
+    "id": "r2",
+    "name": "语音停车急停并播报停车",
+    "trigger_hex": "AA 55 00 09 FB",
+    "action": "E_STOP",
+    "reply_hex": "AA 55 FF 0A FB",
+    "reply_label": "识别到停车"
+  }
+]

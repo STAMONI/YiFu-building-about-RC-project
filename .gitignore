@@ -1,0 +1,30 @@
+# Build & ROS 2 artifacts
+build/
+install/
+log/
+logs/
+slam_mapping/logs/
+slam_mapping/ws/build/
+slam_mapping/ws/install/
+slam_mapping/ws/log/
+__pycache__/
+*.pyc
+*.pyo
+*.o
+*.so
+
+# Large binary models & audio caches (download/rebuild on target)
+*.engine
+*.onnx
+*.pt
+*.pth
+*.bin
+voice_ai/models/fillers/*.wav
+bags/
+*.db3
+*.mcap
+
+# Secrets & local runtime state
+config/ai_copilot.json
+*.bak
+.DS_Store

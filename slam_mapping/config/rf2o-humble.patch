@@ -1,0 +1,156 @@
+diff --git a/include/rf2o_laser_odometry/CLaserOdometry2D.hpp b/include/rf2o_laser_odometry/CLaserOdometry2D.hpp
+index cec6fb6..a3f4fbd 100644
+--- a/include/rf2o_laser_odometry/CLaserOdometry2D.hpp
++++ b/include/rf2o_laser_odometry/CLaserOdometry2D.hpp
+@@ -135,7 +135,7 @@ public:
+   unsigned int iter_irls;
+   float g_mask[5];
+ 
+-  double lin_speed, ang_speed;
++  double lin_speed, lateral_speed, ang_speed;
+ 
+   //rclcpp::wall	m_runtime;
+ 
+diff --git a/include/rf2o_laser_odometry/CLaserOdometry2DNode.hpp b/include/rf2o_laser_odometry/CLaserOdometry2DNode.hpp
+index 8a1e170..7df82ee 100644
+--- a/include/rf2o_laser_odometry/CLaserOdometry2DNode.hpp
++++ b/include/rf2o_laser_odometry/CLaserOdometry2DNode.hpp
+@@ -22,7 +22,7 @@ public:
+ 
+   // Params & vars
+   CLaserOdometry2D    rf2o_ref;
+-  bool                publish_tf, new_scan_available;
++  bool                publish_tf, new_scan_available = false;
+   double              freq;
+   std::string         laser_scan_topic;
+   std::string         odom_topic;
+diff --git a/src/CLaserOdometry2D.cpp b/src/CLaserOdometry2D.cpp
+index 210bc04..9f1d063 100644
+--- a/src/CLaserOdometry2D.cpp
++++ b/src/CLaserOdometry2D.cpp
+@@ -15,6 +15,8 @@
+ * Modifications: Jeremie Deray & (see contributons on github)
+ ******************************************************************************************** */
+ 
++#include <algorithm>
++
+ #include "rf2o_laser_odometry/CLaserOdometry2D.hpp"
+ 
+ namespace rf2o {
+@@ -203,6 +205,10 @@ bool CLaserOdometry2D::odometryCalculation(const sensor_msgs::msg::LaserScan& sc
+   //	DIFERENTIAL  ODOMETRY  MULTILEVEL
+   //=====================================
+ 
++  if (current_scan_time <= last_odom_time) {
++    return false;
++  }
++
+   // copy @param scan to internal variable (we already did it for the previous scan)
+   range_wf = Eigen::Map<const Eigen::MatrixXf>(scan.ranges.data(), width, 1);
+ 
+@@ -212,6 +218,7 @@ bool CLaserOdometry2D::odometryCalculation(const sensor_msgs::msg::LaserScan& sc
+   // Create pyramid from current scan
+   createImagePyramid();
+ 
++  bool solved = false;
+   // Coarse-to-fine scheme (pyramid lvls)
+   for (unsigned int i=0; i<ctf_levels; i++)
+   {
+@@ -269,8 +276,11 @@ bool CLaserOdometry2D::odometryCalculation(const sensor_msgs::msg::LaserScan& sc
+ 
+     // 8. Filter solution
+     if (!filterLevelSolution()) return false;
++    solved = true;
+   } // end pyramid lvls
+ 
++  if (!solved) return false;
++
+   // Get computation time 
+   auto m_runtime = get_clock()->now() - start;
+   RCLCPP_INFO(get_logger(), "execution time (ms): %f",
+@@ -700,7 +710,8 @@ void CLaserOdometry2D::solveSystemNonLinear()
+   //    printf("\n Aver dt = %f, aver res = %f", aver_dt, aver_res);
+ 
+ 
+-  const float k = 10.f/aver_dt; //200
++  // Identical scans have zero time derivative; keep IRLS weights finite.
++  const float k = 10.f / std::max(aver_dt, 1e-6f);
+   //float energy = 0.f;
+   //for (unsigned int i=0; i<res.rows(); i++)
+   //	energy += log(1.f + mrpt::math::square(k*res(i)));
+@@ -985,8 +996,10 @@ void CLaserOdometry2D::PoseUpdate()
+   //-------------------------------------------------------------------------------------
+   double time_inc_sec = (current_scan_time - last_odom_time).seconds();
+   last_odom_time = current_scan_time;
+-  lin_speed = acu_trans(0,2) / time_inc_sec;
+-  //double lin_speed = sqrt( mrpt::math::square(robot_oldpose.x()-robot_pose.x()) + mrpt::math::square(robot_oldpose.y()-robot_pose.y()) )/time_inc_sec;
++  const auto delta_in_base = robot_pose_.linear().transpose() *
++    (robot_pose_.translation() - robot_oldpose_.translation());
++  lin_speed = delta_in_base.x() / time_inc_sec;
++  lateral_speed = delta_in_base.y() / time_inc_sec;
+ 
+   double ang_inc = rf2o::getYaw(robot_pose_.rotation()) -
+       rf2o::getYaw(robot_oldpose_.rotation());
+diff --git a/src/CLaserOdometry2DNode.cpp b/src/CLaserOdometry2DNode.cpp
+index 2206777..80b77e4 100644
+--- a/src/CLaserOdometry2DNode.cpp
++++ b/src/CLaserOdometry2DNode.cpp
+@@ -63,7 +63,7 @@ CLaserOdometry2DNode::CLaserOdometry2DNode(): Node("CLaserOdometry2DNode")
+     initial_robot_pose.pose.pose.position.x = 0;
+     initial_robot_pose.pose.pose.position.y = 0;
+     initial_robot_pose.pose.pose.position.z = 0;
+-    initial_robot_pose.pose.pose.orientation.w = 0;
++    initial_robot_pose.pose.pose.orientation.w = 1;
+     initial_robot_pose.pose.pose.orientation.x = 0;
+     initial_robot_pose.pose.pose.orientation.y = 0;
+     initial_robot_pose.pose.pose.orientation.z = 0;
+@@ -98,7 +98,7 @@ void CLaserOdometry2DNode::LaserCallBack(const sensor_msgs::msg::LaserScan::Shar
+     else
+     {
+       // Initialize module on first scan (from laser params)
+-      setLaserPoseFromTf();
++      if (!setLaserPoseFromTf()) return;
+       rf2o_ref.init(last_scan, initial_robot_pose.pose.pose);
+       rf2o_ref.first_laser_scan = false;
+     }
+@@ -123,7 +123,7 @@ bool CLaserOdometry2DNode::setLaserPoseFromTf()
+   catch (tf2::TransformException &ex)
+   {
+     RCLCPP_ERROR(get_logger(), "%s",ex.what());
+-    retrieved = false;
++    return false;
+   }
+ 
+   // Keep this transform as Eigen Matrix3d
+@@ -165,10 +165,9 @@ void CLaserOdometry2DNode::process()
+   if( rf2o_ref.is_initialized() && scan_available() )
+   {
+     // Process odometry estimation
+-    rf2o_ref.odometryCalculation(last_scan);
+-
+-    // Publish odometry over ROS2 (tf/topic)
+-    publish();
++    if (rf2o_ref.odometryCalculation(last_scan)) {
++      publish();
++    }
+ 
+     // Do not run on the same data!
+     new_scan_available = false;
+@@ -176,7 +175,7 @@ void CLaserOdometry2DNode::process()
+   else
+   {
+     // This is a warning. We depend on laser scans, so no meaning running faster than scan freq.
+-    RCLCPP_WARN(get_logger(), "Waiting for laser_scans....");
++    RCLCPP_DEBUG(get_logger(), "Waiting for laser scans");
+   }
+ }
+ 
+@@ -221,7 +220,7 @@ void CLaserOdometry2DNode::publish()
+   //set the velocity
+   odom.child_frame_id = base_frame_id;
+   odom.twist.twist.linear.x = rf2o_ref.lin_speed;    //linear speed
+-  odom.twist.twist.linear.y = 0.0;
++  odom.twist.twist.linear.y = rf2o_ref.lateral_speed;
+   odom.twist.twist.angular.z = rf2o_ref.ang_speed;   //angular speed
+   //publish the message
+   odom_pub->publish(odom);

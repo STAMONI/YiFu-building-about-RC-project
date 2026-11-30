@@ -1,0 +1,13 @@
+Input #0, video4linux2,v4l2, from '/dev/video0':
+  Duration: N/A, start: 3337.915393, bitrate: N/A
+  Stream #0:0: Video: mjpeg (Baseline), yuvj422p(pc, bt470bg/unknown/unknown), 640x480, 30 fps, 30 tbr, 1000k tbn, 1000k tbc
+Stream mapping:
+  Stream #0:0 -> #0:0 (mjpeg (native) -> wrapped_avframe (native))
+Output #0, null, to 'pipe:':
+  Metadata:
+    encoder         : Lavf58.76.100
+  Stream #0:0: Video: wrapped_avframe, yuvj422p(pc, bt470bg/unknown/unknown, progressive), 640x480, q=2-31, 200 kb/s, 30 fps, 30 tbn
+    Metadata:
+      encoder         : Lavc58.134.100 wrapped_avframe
+frame=    1 fps=0.0 q=-0.0 size=N/A time=00:00:00.03 bitrate=N/A speed=3.33e+04x    frame=   16 fps=0.0 q=-0.0 size=N/A time=00:00:00.73 bitrate=N/A speed=1.46x    frame=   31 fps= 31 q=-0.0 size=N/A time=00:00:01.23 bitrate=N/A speed=1.22x    frame=   46 fps= 30 q=-0.0 size=N/A time=00:00:01.73 bitrate=N/A speed=1.15x    frame=   61 fps= 30 q=-0.0 size=N/A time=00:00:02.23 bitrate=N/A speed=1.11x    frame=   76 fps= 30 q=-0.0 size=N/A time=00:00:02.73 bitrate=N/A speed=1.08x    frame=   90 fps= 30 q=-0.0 Lsize=N/A time=00:00:03.20 bitrate=N/A speed=1.08x    
+video:47kB audio:0kB subtitle:0kB other streams:0kB global headers:0kB muxing overhead: unknown

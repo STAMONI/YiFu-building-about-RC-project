@@ -1,0 +1,39 @@
+{
+  "text_commands": {
+    "自动": {"mode": "AUTO", "estop": false, "reply": "Auto driving started"},
+    "巡线": {"mode": "AUTO", "estop": false, "reply": "Auto driving started"},
+    "出发": {"mode": "AUTO", "estop": false, "reply": "Auto driving started"},
+    "开始": {"mode": "AUTO", "estop": false, "reply": "Auto driving started"},
+    "auto": {"mode": "AUTO", "estop": false, "reply": "Auto driving started"},
+    "手动": {"mode": "MANUAL", "estop": false, "reply": "Manual mode"},
+    "manual": {"mode": "MANUAL", "estop": false, "reply": "Manual mode"},
+    "急停": {"estop": true, "reply": "Emergency stop"},
+    "停车": {"estop": true, "reply": "Emergency stop"},
+    "别动": {"estop": true, "reply": "Emergency stop"},
+    "停": {"estop": true, "reply": "Emergency stop"},
+    "stop": {"estop": true, "reply": "Emergency stop"},
+    "解除": {"estop": false, "mode": "MANUAL", "reply": "Stop released"},
+    "前进": {"mode": "MANUAL", "estop": false, "linear": 0.25, "angular": 0.0, "reply": "Moving forward"},
+    "后退": {"mode": "MANUAL", "estop": false, "linear": -0.20, "angular": 0.0, "reply": "Moving backward"},
+    "左转": {"mode": "MANUAL", "estop": false, "linear": 0.15, "angular": 0.75, "reply": "Turning left"},
+    "右转": {"mode": "MANUAL", "estop": false, "linear": 0.15, "angular": -0.75, "reply": "Turning right"}
+  },
+  "hex_commands": {
+    "01": "自动",
+    "02": "停车",
+    "03": "前进",
+    "04": "后退",
+    "05": "左转",
+    "06": "右转",
+    "07": "手动",
+    "08": "解除",
+    "12": "左转",
+    "13": "右转",
+    "14": "前进",
+    "15": "后退",
+    "16": "自动",
+    "18": "停车",
+    "20": "自动",
+    "21": "停车"
+  }
+}
