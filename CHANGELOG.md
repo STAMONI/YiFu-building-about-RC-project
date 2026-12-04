@@ -4,6 +4,21 @@
 
 ---
 
+## 周期四：2026-12-10（周四）· 进行中（12-04 ~ 12-10）
+
+### 解决了什么问题
+60. **解决实车定位 AMCL 粒子难收敛与远距穿墙噪点拉偏匹配的问题**：定位模式此前使用 `laser_max_range: 8.0`（29.3% 激光点越过挡板打到外墙）、`max_beams: 90`、`sigma_hit: 0.15` 且 `max_particles: 2500`，导致全局撒粒子后标准差高达 `0.73m / 51.5°`；现将 `slam_mapping/config/amcl.yaml` 优化为 `laser_max_range: 3.8`、`max_beams: 200`、`sigma_hit: 0.07`、`max_particles: 5000`、`update_min_d/a: 0.03` 并配齐 `rf2o` 旋转噪声模型与关闭随机瞬移。
+
+### 做出了什么新东西
+61. **新增 360° 全局旋转扫描匹配一键初始化脚本（`slam_mapping/scripts/global_scan_match_init.py`）**：基于 OpenCV 距离变换似然场对 `/map` 全部自由栅格与 360° 航向做粗到精相关扫描匹配（3.8m 内全激光束），5.6s 完成全局求解并向 `/initialpose` 注入高精度位姿；实场验证 317 束激光 `≤10cm` 命中率 **95.0%**、中位误差 **0.0 cm**，AMCL 瞬间收敛至 `std_x=0.115m, std_y=0.091m, std_yaw=5.1°`。
+62. **新增持续局部扫描-地图吸附校正节点（`slam_mapping/scripts/scan_to_map_snap.py`）**：以 2.5 Hz 在当前 `map->base_link` 周围 `±0.80m / ±25°` 窗口内做粗到精距离变换似然场匹配（3.8m 内全激光束），一旦检测到 `rf2o` 打滑导致激光偏离地图（偏移 ≥3.5cm 或 ≥2.5° 且匹配得分提升 ≥0.03、命中率 ≥82%），自动通过 `/initialpose` 将 AMCL 精准吸附回墙面真值，彻底解决粒子坍缩后无法自行拉回平移偏差的问题。
+63. **修复 `:8080` 中控台 Wi-Fi 卡顿与地图/定位状态不可见问题（`VoxGuard/web_console/`）**：清理 `voxguard.targets` 中 270 个过期 `LOST` 目标将 `/api/status` 从 `1.42 MB` 压降至 `35 KB`（提速 40×）；新增 `/keepout_filter_mask`（青色）与 `/lane_markings_vis`（橙色）CAD 道路图层叠加、`/amcl_pose` 实时收敛状态徽章、一键「360° 扫描重定位」以及 `web_map_aligner.py`（`:8081`）Tailscale/Type-C `HOSTS` 白名单。
+64. **升级前端位姿与雷达推流为 15 Hz SSE 长连接 + 60 FPS 平滑插值**：将 `server.py` TF 轮询从 5 Hz 提至 20 Hz，新增单连接长推送流 `GET /api/pose_stream`（`TCP_NODELAY`），无线 Tailscale 实测达 `10.2 FPS`（跑满 LD06 10 Hz 转速），配合前端 60 FPS 最短角平滑插值彻底消除画面卡顿。
+65. **接入 C63A 下位机 20 Hz 实时舵机打角显示与实测范围标定**：在 `uart_monitor.py` 提取 40B 状态帧 `d12`/`d13`，按实车实测范围 `1000 ~ 1500 ~ 1880 µs` 标定百分比与等效转角并接入 15 Hz SSE，在 `:8080` 2D 地图 HUD 实时显示 `d12 µs` 与左右打角进度条。
+66. **新增地图选点自动导航（A\* + 阿克曼 Pure Pursuit/滤波 PID）与展示路线采集循环巡航**：支持在 `:8080` 2D 地图上点击选点做避障 A\* 规划并低速自动开往目标（解锁满舵 `-1500..+1425`、动态前瞻 `0.36→0.24m`、大角度保底满舵、电机死区下限 `150`、速度 `150~300` 可调、看门狗 `1.5s`、已按需关闭雷达防撞暂停）；新增「🔴 采集路线 → ⏹ 结束保存（`VoxGuard/config/demo_route.json`）→ 🔁 无限循环巡航」展示模式。
+
+---
+
 ## 周期三：2026-12-03（周四）· 进行中（11-27 ~ 12-03）
 
 ### 解决了什么问题
@@ -78,8 +93,51 @@
 33. **实测验证轮趣 C63A v2 高频 IMU 固件满频零丢帧运行**：在 `/dev/ttyACM0` 实测 36 字节 `A5 5A 02 24` IMU 高频帧达 **100.1 Hz（301 帧/3.01s，drops=0）**，40 字节状态帧 19.9 Hz，24 字节旧遥测 20.3 Hz，6 轴静止噪声极低（`acc_z≈9.83 m/s²`）；`c63a_imu_node.py` 自动以 100 Hz 满频发布 `/imu/data` 参与 EKF 融合建图。
 
 34. **暂时注释停用板载 CSI (CAM1) 摄像头，将车道线+YOLO 全部识别交还 Orbbec 深度相机**：在 `web_viz/module_manager.py`、`scripts/start_all.sh` 与前端 `index.html` 中暂时注释/隐藏 CSI 摄像头启动与画面卡片；将 `vision_orbbec` 切回 `--role both`（TensorRT FP16 车道线 + YOLOv8n CUDA FP16 + 深度测距一体化，保留原 CSI 代码便于随时恢复）。
+41. **部署 Tailscale 穿透校园网客户端隔离并实现视觉推理/推流 15 倍帧率优化**：在 Orin（`100.109.116.59`，开机自启）与 Mac（`100.106.34.41`）两端部署 Tailscale，解决校园网 `10.223.x.x` 网段 AP 客户端隔离与换楼栋 IP 变动问题；定位 `vision_lane/lane_node.py` 在 `role=both` 下以 `1280×720` 运行且 ROS 2 Python `Image.data = bgr.tobytes()` 单帧耗时 498ms 导致 0.96 Hz 严重掉帧，改为统一缩放至 16:9 `640×360`、新增 `/lane/image_overlay/compressed`（`CompressedImage` ~25KB）零重编码透传至 `web_viz/server.py`（条件变量即时唤醒 `/video_feed`）、为 `camera_source.py` 设置 `CAP_PROP_BUFFERSIZE=1` 并对 YOLO 按 `runtime_params.json` 懒加载；实测车道线推理从 17.9 FPS 提升至 **55.9 FPS**，端到端发布帧率从 0.96 Hz 提升至 **15.0~17.0 Hz**（+15×），视觉节点内存由 1.75 GB 降至 745 MB。
+42. **升级室内赛道专用视觉寻迹模型（`track-vision-v2`）替换原 `tiny_lane_net`**：针对实拍黑灰胶皮赛道（左黄虚线 + 右白实线 + 路中白箭头 + 右侧停车位/绿锥桶干扰），重写 `vision_lane/lane_detector.py`（原版备份为 `lane_detector.py.bak`）：采用 Lab+HSV+局部对比度双通道分割、按透视车道宽度的抗干扰走廊扫描与两轮 IRLS 离群点剔除拟合，支持双线/单线兜底与前瞻点（68% 高度）EMA 平滑偏移输出，并适配 `640×360` 精简 HUD；实测在真实赛道上从 `L:-- R:--` 变为精准锁定双线（`L:OK R:OK`，`Err:-0.04`），处理帧率达 **60~68 FPS**，可直接驱动底盘 PID 自主视觉寻迹。
+43. **修复前端 EKF 融合建图未真正启动与相机抢占 Bug，优化低延迟推流与室内建图参数**：补齐 `web_viz/module_manager.py` 中 `start_module("slam")` 缺失的 `ekf_fusion` 启动分支与进程检测规则（修复此前前端切至 EKF 模式仍悄悄启动普通 2D 建图的问题）；修复 `scripts/start_fusion_slam.sh` 漏杀 `--role both` 视觉节点导致 `/dev/video0` 被抢占的问题，并在融合建图启动后自动以 `--source ros_topic /camera/color/image_raw` 拉起视觉寻迹实现共存；收紧 `slam_toolbox_fusion.yaml`（`max_laser_range: 8.0` 与更严回环阈值）抑制玻璃/围栏外噪点与旋转重影；同时将 Web 推流压缩为 `480×270` JPEG Q45（~14KB）并开启 `TCP_NODELAY` + `SO_SNDBUF=32KB` 消除旧帧积压。实测三路传感器与融合全部在线：`/imu/data` **44.6 Hz**、`/odom_rf2o` **9.6 Hz**、`/odom_rgbd` **6.0 Hz**、`/odometry/filtered` **29.9 Hz**。
+44. **深度优化三传感器 EKF 建图抗漂移与挡板外远距点过滤（0.15~3.8 m 源头裁剪）**：给 `sensors/ld06/scripts/ros_scan_node.py` 增加 `min_range`/`max_range` ROS 参数，在 `sensors_and_tf.launch.py` 中启用 `0.15~3.8 m` 源头过滤，彻底剔除穿透/越过白色赛道挡板扫到外面房间的远距点（此前占每帧 31%）；在 `ekf_fusion.yaml` 中关闭阿克曼底盘无效的横向速度 `vy` 融合并增加 `twist_rejection_threshold: 1.5`；在 `chassis_ctrl/c63a_imu_node.py` 中增加 `0.006 rad/s` 静止陀螺仪死区（实测静止 `gz=0.0`，EKF 静止零偏航/零侧移）；将 `slam_toolbox_fusion.yaml` 升级为 `3 cm` 高精分辨率、`max_laser_range: 3.8` 并加强室内扫描匹配与回环权重。
+45. **Web 中控台新增「查看地图」与「导入地图」全套管理功能**：在 `web_viz/server.py` 新增 `GET /api/maps`（列出 `~/jetson_robot_ws/maps/` 已保存地图及尺寸/分辨率/时间）、`GET /api/maps/preview?name=...`（将 `.pgm` 渲染为浅色高清 PNG 预览）、`POST /api/map/load`（一键停建图并加载指定地图启动 `nav2_map_server + nav2_amcl` 实时 2D 雷达定位，自动触发全局重定位撒粒子）、`POST /api/map/upload`（支持从本地电脑同时上传 `.pgm` + `.yaml` 导入地图库，自动修正 YAML `image` 字段并可选立即开启定位）与 `POST /api/map/delete`；同步在 `web_viz/module_manager.py` 补全 `map_server`/`amcl` 进程检测与清理规则，并在 `web_viz/static/index.html` 2D 地图栏新增浅色「查看 / 导入地图」折叠面板与大图预览弹窗。
+
+46. **修复前端串口 100Hz 数据流中途同步锁死并永久关闭 Jetson Wi-Fi 省电模式（12-01/12-02 周二–周三）**：修复 `web_viz/uart_monitor.py` 仅在首字节为 `0xA5/0x7B/0x23` 时才调用解析器导致 100Hz C63A 字节流中途同步卡死（`rx=0`）的问题，改为 `ttyACM` 始终滑动同步；永久关闭 Jetson `wlP1p1s0` Wi-Fi 省电模式降低无线抖动。
+
+47. **完成 VoxGuard 端侧与 Windows G 盘分体 VLM 部署（12-02 周三）**：在 Orin 上配置 `MAXN_SUPER (ID=2)`、`jetson_clocks`、持久化 8GB `/swapfile` 与 Ollama `v0.40.19`（`jetson_unified.conf` 设 `LLAMA_ARG_IMAGE_MAX_TOKENS=1024` 解决 8GB 视觉编码器 CUDA OOM）并拉取 `qwen2.5vl:3b`；同时在 Windows 上位机 `G:\VoxGuard_Ollama`（零占 C 盘）部署便携版 Ollama + `qwen2.5vl:3b`（RTX 3050 Ti Vulkan，VRAM `3.15 GB / 4.0 GB`），打通 `192.168.50.1 ↔ 192.168.50.2` 千兆直连（RTT `2.23 ms`）。
+
+48. **完成 Orin 非侵入式 ROS 2 3D 语义锚定节点（12-02 周三）**：在 `~/VoxGuard/ros2_nodes/semantic_grounding_node.py` 实现独立 3D 语义锚定节点（零改动 `jetson_robot_ws`），订阅 `/camera/color/image_raw`、`/camera/depth/image_raw`、`/camera/color/camera_info` 与 `/voxguard/command`，异步调用可配置 VLM 后端输出瘦身 JSON BBox，结合中位数深度与 10s `tf2_ros.Buffer` 历史位姿反投影至 `map` 坐标系，发布 `/voxguard/semantic_marker`（Foxglove 可视化）与 `/voxguard/semantic_target`（JSON），通过单元测试与跨机端到端联调。
+
+49. **完成「双图分离（真实房间定位图 + CAD 道路禁行区掩码）」全套配置与对齐工具（12-02 周三）**：在 `~/VoxGuard/lane_map/` 基于 `车道平面图.dxf` 生成 `0.02 m/px`（`360×220`）纯净禁行区掩码 `lane_keepout_mask.{pgm,yaml}`（`free=65.1%`, `occupied=34.9%`, `unknown=0%`）与完整标线可视化图 `lane_markings_vis.{pgm,yaml}`；新增独立 `keepout_mask.launch.py`（发布 `/keepout_filter_mask`、`Transient Local` 与 `/costmap_filter_info`，支持 `enable_vis_map:=true`）、命令行热重载标定工具 `calibrate_mask_origin.py`、网页版拖拽/旋转地图对齐工具 `web_map_aligner.py`（`http://192.168.50.2:8081`）以及 Nav2 `nav2_keepout_params.yaml` 参数模板（`inflation_radius: 0.18`），实测激活与热重载通过。
+
+50. **新增 C63A 6 轴 IMU 100Hz 实时偏转角测试工具（12-02 周三）**：在 `~/jetson_robot_ws/chassis_ctrl/test_imu_angles.py` 实现零外部依赖（原生 `termios`）的 100Hz 姿态角解算工具（自动向 `web_viz` 借用并归还 `/dev/ttyACM0`，1.5s 静止零偏标定 + 互补滤波 Roll/Pitch + 梯形积分 Yaw）；实机 4s 静态诊断确认 `100.3 Hz` 零丢帧、`|acc|=9.782 m/s²`、`gz` 噪声标准差 `0.064 °/s`、4s 静态漂移仅 `+0.01°`。
+
+51. **完成 Windows RTX 3050 Ti VLM 延迟拆解与独立 `llama-server` 极限压测（12-02 周三）**：编写 `bench_vlm_latency.py` 与 `bench_llamacpp_latency.py`；定位 Ollama 硬塞 `--image-min-tokens 1024` 导致 `320×240` 被强行放大到 `1085 tok`（新图 `prompt_eval = 4.24~4.68 s`）且桌面占显存导致 `48%/52% CPU/GPU` 分流；在 `G:\VoxGuard_LlamaCpp\llama-server.exe`（`:11435`）复用单文件 GGUF 绕开限制后，`320×240` 降至 `148 tok`，3 张互不相同新图稳态视觉编码暴降至 **`562~600 ms`（提速 7.3×）** 且坐标定位正常。
+
+52. **统一双仓交接文档与最终版更新日志（12-02 周三）**：将 `jetson_robot_ws/Agent.md` 与 `VoxGuard_agent.md` 合并为统一交接文档，并将周二/周三全部进展合并归档至最终版 `CHANGELOG.md` 同步推送至 `STAMONI/VoxGuard` 仓库。
+
+53. **完成 Orin 端侧原生 CUDA 12.6 `llama-server` 与极简 Prompt + GBNF 压测（12-02 周三）**：在 Orin `~/VoxGuard_LlamaCpp/` 零编译复用 JetPack 6 原生 CUDA 12.6 (SM 87) `llama-server` + 本地 `qwen2.5vl-3b.gguf`（`--image-max-tokens 256`），3 张互不相同 `320×240` 新图端到端均值压至 **`1.78 s`**（反超 Windows RTX 3050 Ti Vulkan 2.2×）；进一步采用极简 Prompt + GBNF Grammar（`max_tokens: 24`, `pred_n=19~21` 无截断），稳态新图端到端压进 **`1.18 s`**（视觉 `351 ms` + 解码 `828 ms`），并实测确认 Qwen2.5-VL 原生输出 `320×240` 绝对像素坐标（不可按 `[0,1000]` 缩放）。
+
+54. **上线 VoxGuard 快慢双脑监控前端控制台（`:8082`）（12-02 周三）**：在 `~/VoxGuard/web_console/` 新建独立浅色战术监控台（`server.py` + `static/index.html`），支持 **Mock 30Hz 仿真 / Live 真机（ROS 2 WebSocket）**双模式切换、7m×4.2m 战术沙盘（10s 轨迹尾迹 + 绿/黄/红三态安全膨胀圈 + 时间回溯弧线）、`320×240` VLM 视觉窗与耗时拆解条、事件流及自然语言指令下发，浏览器验收零报错。
+
+55. **完成慢脑节点 `slow_brain/semantic_grounding_node.py` 并打通 `:8082` 真机端到端闭环（12-02 周三）**：对接本地 `llama-server:11435`（原生 `320×240` 像素 System Prompt + GBNF）、订阅 `/voxguard/command` 与 `/voxguard/reground_trigger`（1.5s 节流）及相机 RGB/深度/内参，实现 3D 锚点反投影（带桌边无 TF/深度安全兜底），向 `/voxguard/semantic_anchors` 发布 `:8082` 协议 JSON，实测网页下发指令→慢脑推理→`:8082` Live 实时刷新闭环通过。
+
+56. **完成快脑 30Hz 跟踪器与零 GPU 2D 雷达检测前端（`fast_brain/scripts/`）（12-02 周三）**：实现 `dynamic_tracker_node.py`（30Hz 4D CV-KF + 10s 环形缓存 + 跨延迟时间回溯 + 不确定性膨胀圈 + 三层防丢状态机，双路输出 `/voxguard/tracker_markers` 与 Nav2 `/voxguard/safety_zones_cloud`）、`mock_vlm_replay_test.py`（15s 回放实测 `t-1.18s` 回溯误差仅 **`2.6 ms / 9 mm`**、`1.5s` 黄圈膨胀、`>2.0s` 精准触发 `/voxguard/reground_trigger` 唤醒慢脑）以及纯 CPU 零 GPU 的 `fast_detector_node.py`（`/scan` + `/map` 0.25m 膨胀背景滤除 + 2D 欧氏聚类，Orin CPU 实测 **`0.596 ms/帧`**）。
+
+57. **新增一键满血启停套件与最小权限免密内存整理（12-02 周三）**：编写 `scripts/start_voxguard.sh`（支持 `--keep-web` 防自杀参数，优先满血 CUDA 启动 `llama-server:11435`，内存不足时自动降级 `--no-mmproj-offload` 保底不报错退出）与 `scripts/stop_voxguard.sh`；在 Orin 配置 root 只读脚本 `/usr/local/bin/voxguard-prep-mem.sh` 与 `/etc/sudoers.d/voxguard-prep-mem` 最小权限免密规则（清理页缓存 + 内存碎片整理），实测释放至 `6.60 GiB` 可用内存并 8s 拉起满血 CUDA。
+
+58. **新增独立 Nav2 VoxGuard 动态避障参数配置（`fast_brain/config/nav2_voxguard_params.yaml`）（12-02 周三）**：基于 0.80m 车道与 C63A `0.30 m/s` 限速构建完整 Nav2 参数文件，在 `local_costmap` 与 `global_costmap` 中同时挂载 `/scan`、`keepout_filter`（CAD 禁行区）以及 `/voxguard/safety_zones_cloud`（`PointCloud2`, `observation_persistence: 0.25s` 杜绝移动残影）。
+
+59. **升级 `:8082` 为纯 Live 真机模式并修复动态类别/距离与真实延迟拆解（12-02 周三）**：在 `web_console/server.py` 接入真实 Orbbec 相机 `/camera/color/image_raw` 实时 MJPEG 图传（`320×240` JPEG q=70）与 `POST /api/system/start`（`--keep-web` 网页一键启动），相机离线时明确提示不伪装；在 `slow_brain/semantic_grounding_node.py` 与前端修复硬编码 `person 1m`，改为动态目标关键词提取 + 显式距离优先回退 + 完整 `timings (prompt_ms / decode_ms / total_ms)` 实时同步；移除 Mock 仿真功能，精简为纯 Live 真机控制台并与 `:8080` 小车中控台双服务共存。
 
 35. **移除已停用 CSI (CAM1) 摄像头的前置报错检查**：在 `web_viz/module_manager.py` 中关闭 `vision_csi` 的缺失硬件报错提示，物理拆除 CSI 摄像头后前端中控台不再弹出红色故障横幅。
+
+36. **优化融合模式下视觉节点端到端帧率**：在 `vision_lane/lane_node.py` 中将 ROS 2 订阅回调改为独立后台 `rclpy.spin` 线程 + `threading.Event` 最新帧唤醒，消除推理与收图互相阻塞，并将一体化模式 YOLO 抽帧间隔调为每 3 帧一次，大幅提升融合模式下的实时视觉闭环帧率。
+
+37. **前端串口调试面板新增独立「停止向下位机发送」红色按钮**：支持随时一键中止向下位机定时发送串口数据，避免误发或占用下行通道。
+
+38. **按 C63A 实车固件参数补全上下位机硬限幅安全保护与前端提示**：在 `web_viz/uart_monitor.py` 与前端组帧器中强制实施 `vx_mm_s ∈ [-300, +300]`（开环油门 D13 1313~1687µs）、`steer_cmd ∈ [-1500, +1500]`（直接转向量非角度 D12 1100~1900µs）、`vy ≡ 0` 硬限幅；前端新增 PWM 映射提示、`±150` 首测安全按钮、以及 `|steer| > 600` 机械顶死二次确认弹窗。
+
+39. **取消前端舵机发送确认弹窗并修复驾驶控制（W/A/S/D 与 Space 急停）直连 C63A 底盘**：移除 `uartSendStructured()` 中的 `confirm()` 弹窗；将前端驾驶控制 `drive()` 与 `toggleEstop()` 直接桥接到 `/api/uart/send`（严格遵循 `vx ∈ [-300, +300]`、`steer ∈ [-1500, +1500]` 硬限幅），按下 W/A/S/D 或虚拟方向键可直接驱动真实底盘，按 Space 急停立即停发并下发安全停车帧。
+
+40. **前端驾驶控制面板新增遥控油门与转向幅度调节滑块**：在「驾驶控制」卡片新增「遥控油门 vx（50~300，默认 100）」与「遥控转向量（100~1500，默认 250）」实时滑块，键盘 W/A/S/D 与虚拟方向键均按滑块设定值平滑下发 C63A 协议帧。
 
 ---
 
