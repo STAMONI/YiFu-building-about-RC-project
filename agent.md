@@ -13,7 +13,7 @@
    - **VoxGuard 工程**（VLM 3D 语义锚定、双图分离 CAD 禁行区掩码、Nav2 扩展）：全部位于 Orin `/home/nvidia/VoxGuard` 与 Windows `G:\VoxGuard`（GitHub: `STAMONI/VoxGuard`）。
    - **严禁**因 VoxGuard 开发修改 `/home/nvidia/jetson_robot_ws` 原有代码；不要在 `~` 下另建第三个项目目录；Windows 端 Ollama 与模型权重必须严格存放在 `G:\VoxGuard_Ollama`（零占用 C 盘）。
 2. **双文档同步**：
-   - 改动 `jetson_robot_ws` 时，同步更新 `~/jetson_robot_ws/CHANGELOG.md`（周四周期，分「解决了什么问题」与「做出了什么新东西」，编号全局连续，当前最新为 **第 66 项**）与本文件。
+   - 改动 `jetson_robot_ws` 时，同步更新 `~/jetson_robot_ws/CHANGELOG.md`（周四周期，分「解决了什么问题」与「做出了什么新东西」，编号全局连续，当前最新为 **第 67 项**）与本文件。
    - 改动 `VoxGuard` 时，同步更新 `VoxGuard_readme.md` 与本文件并推送至 GitHub。
 3. **前端 UI 偏好（`web_viz`）**：浅色主题（**禁止黑色/深色主题**）；视频严格 16:9 无留白（`object-fit: cover`）；单页纵向滚动，**禁止 Tab / 分页**。
 4. **底盘安全**：未经用户明确确认（车已架空/场地安全），**不得发送非零速度指令**，默认只发零速帧。

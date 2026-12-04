@@ -16,6 +16,7 @@
 64. **升级前端位姿与雷达推流为 15 Hz SSE 长连接 + 60 FPS 平滑插值**：将 `server.py` TF 轮询从 5 Hz 提至 20 Hz，新增单连接长推送流 `GET /api/pose_stream`（`TCP_NODELAY`），无线 Tailscale 实测达 `10.2 FPS`（跑满 LD06 10 Hz 转速），配合前端 60 FPS 最短角平滑插值彻底消除画面卡顿。
 65. **接入 C63A 下位机 20 Hz 实时舵机打角显示与实测范围标定**：在 `uart_monitor.py` 提取 40B 状态帧 `d12`/`d13`，按实车实测范围 `1000 ~ 1500 ~ 1880 µs` 标定百分比与等效转角并接入 15 Hz SSE，在 `:8080` 2D 地图 HUD 实时显示 `d12 µs` 与左右打角进度条。
 66. **新增地图选点自动导航（A\* + 阿克曼 Pure Pursuit/滤波 PID）与展示路线采集循环巡航**：支持在 `:8080` 2D 地图上点击选点做避障 A\* 规划并低速自动开往目标（解锁满舵 `-1500..+1425`、动态前瞻 `0.36→0.24m`、大角度保底满舵、电机死区下限 `150`、速度 `150~300` 可调、看门狗 `1.5s`、已按需关闭雷达防撞暂停）；新增「🔴 采集路线 → ⏹ 结束保存（`VoxGuard/config/demo_route.json`）→ 🔁 无限循环巡航」展示模式。
+67. **全面代码审计并修复 6 项逻辑与鲁棒性隐患（`VoxGuard/web_console/`）**：收窄 `load_map()` 与 `module_manager.py` 的 `pkill` 规则为 `__node:=map_server` / `lifecycle_manager_localization` 彻底杜绝误杀 CAD 道路热重载服务；修复前端 `poll()` 600ms 覆盖 SSE 最新位姿造成的画面回弹；修复 `BEHIND_STOP` 潜在自动窜车、非闭环路线循环自动用 A\* 规划安全返程并清零 `_nav_d_filt`；`load_map()` 自动兜底激活卡死的 `map_server`/`amcl` 并自动拉起 5 Hz `scan_to_map_snap.py`；新增 `POST /api/nav/config` 支持巡航中实时热调速度/打角/Kp/Kd；给 `c63a` 快照加线程锁并在导航栏透出串口发送错误。
 
 ---
 
