@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoxGuard · 展览驾驶舱</title>
+<link rel="stylesheet" href="/assets/expo.css">
+<script defer src="/assets/common.js"></script><script defer src="/assets/expo.js"></script>
+</head>
+<body class="exhibition">
+<div class="shell">
+  <header class="mast">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div><strong>VOX<span>GUARD</span></strong><small>自主驾驶 · 展览驾驶舱</small></div></div>
+    <nav class="top-nav" aria-label="平台"><span aria-current="page">展览驾驶舱</span><a data-port="8081" href="/?view=teaching">教学实验室 ↗</a></nav>
+    <div class="head-controls">
+      <div class="segmented" aria-label="数据源"><button id="preview-mode" aria-pressed="true">展台模拟</button><button id="live-mode" aria-pressed="false">实车 ROS</button></div>
+      <button id="estop" class="estop"><span aria-hidden="true">■</span><b id="estop-mode">预览急停</b></button>
+    </div>
+  </header>
+
+  <main class="expo-grid">
+    <aside class="panel scene-panel" aria-labelledby="scene-title">
+      <div class="panel-head"><h2 id="scene-title">场景矩阵</h2></div>
+      <div id="scenarios" class="scenario-list"></div>
+      <small id="topic-heartbeat" class="topic-heartbeat" aria-live="polite"></small>
+      <details id="site-tools" class="profile-control"><summary>地图与基础循迹</summary>
+        <div class="site-actions">
+          <button id="operator" type="button">操作员登录</button>
+          <button id="map-save" type="button">保存实车地图</button>
+          <label for="map-select">显示地图</label><select id="map-select"><option value="">实时地图</option></select>
+          <button id="pose-calibrate" type="button">选点校准位姿</button>
+          <button id="nav-goal" type="button">点击选择终点</button>
+          <button id="nav-loop" type="button">预规划环线</button>
+          <button id="nav-cancel" type="button">取消导航</button>
+          <label class="motion-opt-in"><input id="motion-confirm" type="checkbox"> 允许本次实车执行</label>
+          <small id="site-status" aria-live="polite">规划默认仅预览</small>
+        </div>
+      </details>
+    </aside>
+
+    <section class="panel map-panel" aria-labelledby="map-title">
+      <div class="panel-head"><div><span class="overline">ENVIRONMENT MODEL</span><h1 id="map-title">自动驾驶态势</h1></div><div class="map-actions"><span id="data-badge" class="chip"><i></i>模拟数据</span><button id="camera-reset" class="icon-btn" title="复位地图" aria-label="复位地图">⌖</button></div></div>
+      <div class="map-stage">
+        <canvas id="road" aria-label="车辆、道路、候选轨迹和扫掠包络可视化"></canvas>
+        <div class="map-context"><span id="phase" class="map-phase">正在初始化场景</span><span id="map-source" class="tag">示意地图</span></div>
+        <div class="map-compass" aria-hidden="true">N <b>↑</b></div>
+        <div class="map-legend"><span><i class="line green"></i>扫掠包络</span><span><i class="line cyan"></i>选中轨迹</span><span><i class="line dotted"></i>候选轨迹</span><span><i class="line amber"></i>临时借道</span></div>
+      </div>
+      <div class="gauges">
+        <div><label>运行速度</label><strong id="speed">—</strong><small>m/s</small></div>
+        <div><label>车身航向</label><strong id="yaw">—</strong><small>°</small></div>
+        <div><label>候选轨迹</label><strong id="trajectory-count">—</strong><small>条</small></div>
+        <div><label>定位状态</label><strong id="pose-status" class="compact">—</strong><small id="pose-origin"></small></div>
+      </div>
+    </section>
+
+    <aside class="side-rail">
+      <section class="panel sensors" aria-labelledby="sensor-title">
+        <div class="panel-head"><div><span class="overline">SENSOR FUSION</span><h2 id="sensor-title">传感器视野</h2></div><span id="camera-state" class="tag">等待图源</span></div>
+        <div class="sensor-grid">
+          <figure class="feed"><div><canvas id="csi-preview" aria-hidden="true"></canvas><img id="csi" alt="CSI 前视实时图像" hidden><canvas id="detections" aria-hidden="true"></canvas><span id="csi-note" class="feed-note">合成预览</span></div><figcaption><b>CSI 前视</b><span>01</span></figcaption></figure>
+          <figure class="feed"><div><canvas id="depth-preview" aria-hidden="true"></canvas><img id="depth" alt="RGB-D 彩色画面或对应推理帧" hidden><canvas id="anchor-box" aria-hidden="true"></canvas><span id="depth-note" class="feed-note">合成预览</span></div><figcaption><b>RGB-D / 推理</b><button type="button" id="anchor-toggle" aria-pressed="false">推理帧</button></figcaption></figure>
+        </div>
+      </section>
+
+      <section class="panel voice" aria-labelledby="voice-title">
+        <div class="panel-head"><div><span class="overline">VOICE INTERFACE</span><h2 id="voice-title">AI 语音交互</h2></div><button id="speech" class="icon-btn" aria-pressed="false" title="播报" aria-label="切换语音播报">◖))</button></div>
+        <div class="wave" id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="quick-voice"><button data-prompt="启动萝卜快跑接驳" data-scenario="shuttle">乘客接驳</button><button data-prompt="演示侧方入库" data-scenario="parallel">侧方入库</button><button data-prompt="当前车辆状态">车辆状态</button></div>
+        <form id="voice-form" class="voice-form"><label class="visually-hidden" for="voice-text">发送文本指令</label><input id="voice-text" placeholder="输入语音指令…" maxlength="240" autocomplete="off"><button aria-label="发送">↑</button></form>
+        <p id="voice-status" class="mini-status" aria-live="polite"></p>
+      </section>
+
+      <section class="panel timeline" aria-labelledby="timeline-title"><div class="panel-head"><div><span class="overline">DECISION FEED</span><h2 id="timeline-title">决策时间轴</h2></div></div><ol id="events"></ol></section>
+    </aside>
+  </main>
+  <footer class="statusline"><span><i class="dot"></i><b id="statusline">启动中</b></span><span>VOXGUARD · LIVE / PREVIEW</span><time id="clock"></time></footer>
+</div>
+<div id="notice" class="notice" aria-live="polite"></div>
+<dialog id="release-dialog"><form method="dialog"><h2>解除急停锁存</h2><p id="release-info">确认场地安全后解除锁存。</p><div class="dialog-actions"><button value="cancel">返回</button><button class="primary" value="confirm">确认解除</button></div></form></dialog>
+<dialog id="operator-dialog"><form method="dialog"><h2>操作员登录</h2><label for="operator-token">操作员口令</label><input id="operator-token" type="password" autocomplete="off" required><div class="dialog-actions"><button value="cancel" formnovalidate>返回</button><button class="primary" value="confirm">确认</button></div></form></dialog>
+</body>
+</html>

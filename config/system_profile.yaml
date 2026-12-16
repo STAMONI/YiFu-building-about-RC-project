@@ -1,0 +1,32 @@
+# VoxGuard System Profile Configuration (Jetson Orin Nano Super 8GB)
+# Managed by ~/VoxGuard/scripts/switch_profile.sh
+active_profile: EXHIBITION_APOLLO
+updated_at: "2026-12-16T19:29:46+08:00"
+
+profiles:
+  EXHIBITION_APOLLO:
+    description: "Apollo 平替展览旗舰驾驶舱 (:8080) — 释放本地 VLM 内存，保障底层感知/定位/建图/导航流畅运行"
+    web_port: 8080
+    enable_vlm_llama_server: false
+    enable_fast_slow_brains: false
+    clear_safety_zones_cloud: true
+    preserve_base_drivers: true
+    safety_zones_topic: "/voxguard/safety_zones_cloud"
+
+  TEACHING_SANDBOX:
+    description: "本科生教学实验平台 (:8081) — 低负载运行 SLAM 建图、基础自动循迹与纯 UART 在线调参实验"
+    web_port: 8081
+    enable_vlm_llama_server: false
+    enable_fast_slow_brains: false
+    clear_safety_zones_cloud: true
+    preserve_base_drivers: true
+    safety_zones_topic: "/voxguard/safety_zones_cloud"
+
+  VOXGUARD_AGENT:
+    description: "端侧 VLM 快慢双脑语义安全代理 — 启动本地 llama-server (:11435) + 慢脑锚定 + 30Hz 快脑安全圈"
+    web_port: 8080
+    enable_vlm_llama_server: true
+    enable_fast_slow_brains: true
+    clear_safety_zones_cloud: false
+    preserve_base_drivers: true
+    safety_zones_topic: "/voxguard/safety_zones_cloud"

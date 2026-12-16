@@ -1,0 +1,46 @@
+{
+  "odometry_topic": null,
+  "tracker_topic": "/voxguard/tracker_markers",
+  "notes": [
+    "No verified map-frame odometry. Tracker ego fallback is deliberately excluded."
+  ],
+  "task_duration_s": null,
+  "path_length_m": null,
+  "min_distance_m": null,
+  "violation_rate": null,
+  "violation_observed_s": 0.0,
+  "distance_observed_s": 0.0,
+  "linear_mean_abs_accel_m_s2": null,
+  "angular_mean_abs_accel_rad_s2": null,
+  "linear_mean_abs_jerk_m_s3": null,
+  "angular_mean_abs_jerk_rad_s3": null,
+  "fast_tracking_hz": 31.027241560420837,
+  "latency_ms": {
+    "prompt_ms": {
+      "n": 0,
+      "mean": null,
+      "p50": null,
+      "p95": null
+    },
+    "decode_ms": {
+      "n": 0,
+      "mean": null,
+      "p50": null,
+      "p95": null
+    },
+    "total_ms": {
+      "n": 0,
+      "mean": null,
+      "p50": null,
+      "p95": null
+    }
+  },
+  "human_ids": [],
+  "max_gap_s": 0.5,
+  "definitions": {
+    "distance": "Center distance in map, tracked targets except LOST; all IDs unless filtered.",
+    "violation": "Any selected target closer than its margin; left-held over adjacent valid frames. Unknown intervals excluded.",
+    "task_duration": "First to last odometry sample. Trim bag to task start/end before comparing.",
+    "smoothness": "Mean absolute finite-difference acceleration and jerk on odometry twist."
+  }
+}

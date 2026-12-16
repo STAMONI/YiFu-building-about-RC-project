@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "input_topic": "/scan_raw",
+  "output_topic": "/scan",
+  "global_min_range_m": 0.10,
+  "mask_sectors": [
+    {
+      "name": "front_csi_bracket",
+      "angle_min_deg": -6.5,
+      "angle_max_deg": 3.3,
+      "max_range_m": 0.25
+    }
+  ]
+}

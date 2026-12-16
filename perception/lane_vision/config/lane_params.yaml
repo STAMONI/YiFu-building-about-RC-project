@@ -1,0 +1,52 @@
+# VoxGuard CSI Curve-Enhanced Lane Detection Parameters
+# Used by vision_lane/csi_lane_node.py and vision_lane/test_offline_curves.py
+
+camera:
+  sensor_id: 0
+  sensor_mode: 4
+  width: 640
+  height: 480
+  fps: 30
+  flip_method: 2
+
+# 4-point Inverse Perspective Mapping (normalized [x_ratio, y_ratio] in 640x480 image)
+# Order: top-left, top-right, bottom-right, bottom-left
+ipm:
+  src_norm:
+    - [0.22, 0.56]
+    - [0.78, 0.56]
+    - [0.98, 0.96]
+    - [0.02, 0.96]
+  dst_norm:
+    - [0.22, 0.00]
+    - [0.78, 0.00]
+    - [0.78, 1.00]
+    - [0.22, 1.00]
+  bev_width: 480
+  bev_height: 360
+
+# Adaptive binarization (HLS + LAB + Sobel X)
+threshold:
+  white_l_min: 185
+  white_s_max: 70
+  yellow_b_min: 145
+  yellow_s_min: 75
+  sobel_x_min: 32
+  sobel_x_max: 255
+  dark_tape_mode: false
+  dark_l_max: 72
+
+# 9-layer sliding window + quadratic polynomial fit
+sliding_window:
+  n_windows: 9
+  margin_px: 52
+  minpix_recenter: 35
+  min_lane_pixels: 180
+  lane_width_px: 268.0
+  lookahead_y_ratio: 0.72
+  ema_alpha: 0.45
+  warm_start_margin: 45
+
+# Safety interlock (MUST stay false unless explicitly gated by VoxGuard E-STOP)
+safety:
+  enable_control: false

@@ -1,0 +1,122 @@
+frame_id: map
+units:
+  length: meter
+  angle: radian
+alignment_source:
+  cad_dxf: /home/nvidia/VoxGuard/lane_map/车道平面图.dxf
+  keepout_mask_yaml: /home/nvidia/VoxGuard/lane_map/maps/lane_keepout_mask.yaml
+  lane_markings_yaml: /home/nvidia/VoxGuard/lane_map/maps/lane_markings_vis.yaml
+  drivable_bounds_map_m:
+    x_min: -4.139
+    x_max: 2.86
+    y_min: -2.032
+    y_max: 2.261
+scheduler_defaults:
+  arrival_radius_m: 0.2
+  parking_trigger_radius_m: 0.3
+  construction_boundary_step_m: 0.08
+stations:
+- id: st_robotaxi_pickup
+  name: Robotaxi 上客点（北侧直道）
+  type: robotaxi_pickup
+  x: -2.5913
+  y: 1.2937
+  yaw: -0.0349
+  dwell_sec: 5.0
+  voice_text: 已抵达 Robotaxi 上客点，请乘客有序上车并系好安全带。
+- id: st_robotaxi_dropoff
+  name: Robotaxi 下客点（中轴大道东段）
+  type: robotaxi_dropoff
+  x: 1.2714
+  y: 0.1582
+  yaw: -0.0349
+  dwell_sec: 4.0
+  voice_text: 已抵达目的地，请确认周围安全后下车，感谢乘坐 VoxGuard。
+- id: st_lalamove_load
+  name: 无人货运装货区（西南环道）
+  type: lalamove_load
+  x: -2.7837
+  y: -1.3512
+  yaw: -0.0349
+  dwell_sec: 6.0
+  voice_text: 已到达无人货运装货点，正在等待货物装载确认。
+- id: st_lalamove_unload
+  name: 无人货运卸货区（东南环道）
+  type: lalamove_unload
+  x: 1.2138
+  y: -1.4908
+  yaw: 3.1067
+  dwell_sec: 5.0
+  voice_text: 已抵达货运卸货区，请及时取件。
+- id: st_loop_waypoint_1
+  name: 展厅巡游航点（中轴西段）
+  type: loop_waypoint
+  x: -2.7261
+  y: 0.2978
+  yaw: -0.0349
+  dwell_sec: 2.0
+  voice_text: 正在执行展厅自动巡游演示，前方道路畅通。
+parking_bays:
+- id: bay_reverse_north
+  name: 北侧倒车入库车位
+  type: reverse
+  trigger_pose:
+    x: -0.689
+    y: 1.3273
+    yaw: -0.0349
+  bay_center:
+    x: -0.668
+    y: 1.9269
+    yaw: -1.6057
+  width_m: 0.48
+  length_m: 0.72
+- id: bay_parallel_center
+  name: 中轴侧方停车位
+  type: parallel
+  trigger_pose:
+    x: -1.1271
+    y: 0.2419
+    yaw: -0.0349
+  bay_center:
+    x: -0.6327
+    y: 0.0746
+    yaw: -0.0349
+  width_m: 0.45
+  length_m: 0.85
+zones:
+- id: zone_construction_east
+  name: 中轴东段模拟施工围挡区
+  type: construction
+  points:
+  - - 0.6211
+    - 0.1609
+  - - 1.1208
+    - 0.1434
+  - - 1.1299
+    - 0.4033
+  - - 0.6302
+    - 0.4207
+- id: zone_narrow_yield_west
+  name: 西侧纵道窄路会车礼让区
+  type: narrow_yield
+  points:
+  - - -2.2166
+    - -0.8707
+  - - -1.8169
+    - -0.8847
+  - - -1.7959
+    - -0.2851
+  - - -2.1957
+    - -0.2711
+- id: zone_stop_line_center
+  name: 中轴入口礼让停止线
+  type: stop_line
+  points:
+  - - -2.3851
+    - 0.0357
+  - - -2.2552
+    - 0.0312
+  - - -2.2377
+    - 0.5308
+  - - -2.3676
+    - 0.5354

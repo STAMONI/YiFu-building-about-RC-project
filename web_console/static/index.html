@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Jetson Orin Nano · 自动驾驶数字孪生中控台</title>
+  <link rel="stylesheet" href="/static/css/console.css?v=1210nav2" />
+</head>
+<body>
+<div class="toast-wrap" id="toast-wrap"></div>
+<div class="estop-banner" id="estop-banner">🛑 急停 E-STOP 已触发！底盘已锁定零速，请使用独立的「解除急停」按钮。</div>
+<header>
+  <div class="brand">
+    <span class="brand-dot"></span>
+    <h1>Jetson Orin Nano Super <small>VoxGuard 快慢双脑 · 自动驾驶数字孪生中控台</small></h1>
+  </div>
+  <div class="vox-pills">
+    <span id="vp-vlm" class="vox-pill"><span class="pdot"></span>VLM:11435</span>
+    <span id="vp-slow" class="vox-pill"><span class="pdot"></span>Slow</span>
+    <span id="vp-tracker" class="vox-pill"><span class="pdot"></span>Tracker</span>
+    <span id="vp-detector" class="vox-pill"><span class="pdot"></span>Detector</span>
+    <span id="vp-nav2" class="vox-pill"><span class="pdot"></span>Nav2</span>
+    <span id="vp-orin" class="badge">Orin: --</span>
+    <button id="btn-vox-start" class="btn primary" style="padding:4px 11px;font-size:12px;" onclick="startVoxSystem()">⚡ 一键启动</button>
+  </div>
+  <div class="badges">
+    <span id="b-fsm" class="badge">FSM: --</span>
+    <span id="b-scan" class="badge">LiDAR: -- Hz</span>
+    <span id="b-front" class="badge">前方: -- cm</span>
+    <span id="b-map" class="badge">Map: 等待中</span>
+    <span id="b-lane" class="badge">视觉: --</span>
+  </div>
+</header>
+
+<!-- Hardware Device Management Bar (Devices Only - Toggle Switches) -->
+<section class="mod-bar" id="mod-bar" aria-label="器件管理区">
+  <div class="mod-card" id="dev-card-csi">
+    <div class="mod-info">
+      <div class="mod-title"><span class="dot"></span>CSI 摄像头 (IMX219)</div>
+      <div class="mod-desc" id="dev-desc-csi">/csi_camera/image_raw · 未启动</div>
+    </div>
+    <div class="mod-actions">
+      <label class="switch"><input type="checkbox" id="dev-sw-csi" onchange="toggleDevice('csi', this.checked)" /><span class="slider"></span></label>
+    </div>
+  </div>
+  <div class="mod-card" id="dev-card-depth">
+    <div class="mod-info">
+      <div class="mod-title"><span class="dot"></span>深度摄像头 (Astra Pro)</div>
+      <div class="mod-desc" id="dev-desc-depth">RGB + Depth · 未启动</div>
+    </div>
+    <div class="mod-actions">
+      <label class="switch"><input type="checkbox" id="dev-sw-depth" onchange="toggleDevice('depth', this.checked)" /><span class="slider"></span></label>
+    </div>
+  </div>
+  <div class="mod-card" id="dev-card-lidar">
+    <div class="mod-info">
+      <div class="mod-title"><span class="dot"></span>2D 激光雷达 (LiDAR)</div>
+      <div class="mod-desc" id="dev-desc-lidar">/scan · 未启动</div>
+    </div>
+    <div class="mod-actions">
+      <label class="switch"><input type="checkbox" id="dev-sw-lidar" onchange="toggleDevice('lidar', this.checked)" /><span class="slider"></span></label>
+    </div>
+  </div>
+  <div class="mod-card" id="dev-card-voice">
+    <div class="mod-info">
+      <div class="mod-title"><span class="dot"></span>AI 语音交互设备</div>
+      <div class="mod-desc" id="dev-desc-voice">CI1302 + ASR/TTS · 未启动</div>
+    </div>
+    <div class="mod-actions">
+      <label class="switch"><input type="checkbox" id="dev-sw-voice" onchange="toggleDevice('voice', this.checked)" /><span class="slider"></span></label>
+    </div>
+  </div>
+</section>
+
+<div class="alert-banner" id="alert-banner"></div>
+<div class="modal-bg" id="log-modal" onclick="if(event.target===this)this.style.display='none'">
+  <div class="modal-box">
+    <div class="card-header"><span id="log-title">模块日志</span><button class="btn" onclick="document.getElementById('log-modal').style.display='none'">关闭</button></div>
+    <pre id="log-body"></pre>
+  </div>
+</div>
+
+<main>
+  <!-- Section 1: Map + Embedded 2D LiDAR (Left) & 16:9 Vision + Drive Controls (Right) -->
+  <div class="row-2">
+    <div class="col">
+    <section class="card">
+      <div class="card-header" style="flex-wrap:wrap;gap:6px;">
+        <span>2D SLAM 占据栅格地图 · 实时激光点云 · 防撞警戒扇区</span>
+        <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span id="slam-mode-badge" class="badge" style="padding:2px 8px;font-size:11px;">建图: 已停止</span>
+          <button id="btn-slam-std" class="btn" style="padding:3px 9px;font-size:11.5px;" onclick="setSlamExclusive('standard')">普通 SLAM 建图</button>
+          <button id="btn-slam-ekf" class="btn" style="padding:3px 9px;font-size:11.5px;" onclick="setSlamExclusive('ekf')">EKF 多传感器建图</button>
+          <button id="btn-slam-off" class="btn" style="padding:3px 9px;font-size:11.5px;" onclick="setSlamExclusive('off')">停止建图</button>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:#0369a1;cursor:pointer;">
+            <input type="checkbox" id="chk-vox-layer" checked /> VoxGuard 30Hz 安全圈
+          </label>
+          <span class="mono" id="uart-mode">UART: --</span>
+        </span>
+      </div>
+      <div id="op-console-bar" style="padding:7px 14px;background:#f8fafc;border-bottom:1px solid #e2e8f0;font-size:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
+          <span style="display:inline-flex;align-items:center;gap:6px;font-weight:700;color:#0f172a;">
+            <span id="op-dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#16a34a;"></span>
+            <span id="op-status-text">就绪（点击下方按钮会立即在此显示实时进度与输出）</span>
+          </span>
+          <span style="display:inline-flex;align-items:center;gap:8px;">
+            <span style="display:inline-block;width:110px;height:6px;background:#e2e8f0;border-radius:999px;overflow:hidden;">
+              <span id="op-prog-fill" style="display:block;width:0%;height:100%;background:#2563eb;transition:width .25s;"></span>
+            </span>
+            <span id="op-prog-pct" class="mono" style="font-size:11px;color:#475569;min-width:32px;text-align:right;">0%</span>
+          </span>
+        </div>
+        <div id="op-cout-box" class="mono" style="max-height:54px;overflow-y:auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;padding:4px 8px;font-size:11px;line-height:1.45;color:#334155;">
+          <div>[系统] 控制台已就绪，等待操作指令...</div>
+        </div>
+      </div>
+      <div class="canvas-wrap">
+        <canvas id="mapCanvas"></canvas>
+        <div class="hud-tl">
+          <span>位姿 <b id="v-pose">--</b></span>
+          <span>正方向 <b id="v-yaw">0.0°</b></span>
+          <span>雷达 <b id="v-scan-hz" style="color:#0369a1;">0.0Hz</b></span>
+          <span>地图 <b id="v-map-stat" style="color:#047857;">未出图</b></span>
+          <span>速度 <b id="v-cmd">0.00 / 0.00</b></span>
+          <span>偏移 <b id="v-off">0 px</b></span>
+        </div>
+        <div class="hud-br">
+          <button class="btn" onclick="zoomMap(1.2)">＋</button>
+          <button class="btn" onclick="zoomMap(0.82)">－</button>
+          <button class="btn" id="reset-view">重置视图</button>
+        </div>
+      </div>
+      <section id="nav-panel" aria-label="导航与展示路线">
+        <div class="nav-row">
+          <strong>地图导航</strong>
+          <button type="button" class="btn" id="nav-select" aria-pressed="false">地图选点</button>
+          <button type="button" class="btn primary" id="nav-start" disabled>开始导航</button>
+          <button type="button" class="btn" id="nav-cancel">停止导航</button>
+          <button type="button" class="btn" id="nav-relocalize">360° 扫描重定位</button>
+          <button type="button" class="btn" id="nav-pick-pose" aria-pressed="false" title="若长方形房间对称导致车头反了180°，点此在地图点一下车的大致位置即可秒吸准">📌 点图校准车位</button>
+          <span id="nav-message" role="status">等待地图和定位</span>
+        </div>
+        <div class="nav-row">
+          <strong>展示路线</strong>
+          <button type="button" class="btn" id="route-record">开始采集</button>
+          <button type="button" class="btn" id="route-save" disabled>结束并保存</button>
+          <button type="button" class="btn" id="route-clear">清除路线</button>
+          <button type="button" class="btn primary" id="route-loop" disabled>循环巡航</button>
+          <span id="route-message">0 点</span>
+        </div>
+        <div class="nav-row">
+          <strong>舵机</strong>
+          <div class="servo-range">
+            <meter id="servo-angle" min="1000" max="1880" value="1500" aria-label="舵机脉宽（微秒）"></meter>
+            <div class="servo-scale" aria-hidden="true"><span>1000</span><span>1500</span><span>1880</span></div>
+          </div>
+          <output id="servo-value">等待遥测</output>
+        </div>
+      </section>
+      <div class="slam-note" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;">
+        <div>
+          <b>一键融合建图：</b>雷达+深度+C63A IMU 融合（Foxglove 地址：<code>ws://100.109.116.59:8765</code>）｜3D 点云：<code>rviz2</code> → <code>/cloud_map</code>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button id="btn-ekf-slam" class="btn primary" style="padding:4px 10px;font-size:12px;" onclick="oneClickEkfSlam()">一键开启 EKF 融合扫描建图</button>
+          <button class="btn" style="padding:4px 10px;font-size:12px;border-color:#16a34a;color:#15803d;" onclick="saveCurrentMap()">保存当前地图</button>
+          <button class="btn" style="padding:4px 10px;font-size:12px;border-color:#2563eb;color:#1d4ed8;" onclick="toggleMapLibrary()">查看 / 导入地图</button>
+          <button id="btn-reset-map" class="btn" style="padding:4px 10px;font-size:12px;border-color:#d97706;color:#b45309;font-weight:600;" onclick="restartMapping()">🔄 重新建图</button>
+          <button id="btn-stop-slam" class="btn" style="padding:4px 10px;font-size:12px;" onclick="stopSlamWithFeedback()">停止建图</button>
+        </div>
+      </div>
+      <div id="map-library-panel" style="display:none;border-top:1px solid #e2e8f0;background:#f8fafc;padding:12px 14px;">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px;">
+          <div style="font-size:13px;font-weight:700;color:#0f172a;">
+            🗺️ 地图库管理（查看 / 导入定位 / 本地上传）
+            <span id="map-lib-count" style="font-weight:500;color:#64748b;margin-left:6px;"></span>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <input id="map-upload-files" type="file" accept=".pgm,.yaml,.yml" multiple style="display:none;" onchange="handleMapFileSelect(this)" />
+            <button class="btn" style="padding:4px 10px;font-size:12px;border-color:#0284c7;color:#0369a1;background:#ffffff;" onclick="document.getElementById('map-upload-files').click()">📤 选择本地 .pgm + .yaml 导入</button>
+            <button class="btn" style="padding:4px 10px;font-size:12px;background:#ffffff;" onclick="refreshMapLibrary()">刷新列表</button>
+          </div>
+        </div>
+        <div id="map-upload-status" style="display:none;font-size:12px;color:#0369a1;background:#e0f2fe;border:1px solid #bae6fd;border-radius:6px;padding:6px 10px;margin-bottom:10px;"></div>
+        <div id="map-lib-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;">
+          <div style="font-size:12px;color:#64748b;">点击“刷新列表”加载已保存地图...</div>
+        </div>
+      </div>
+      <div id="map-preview-modal" onclick="if(event.target===this)this.style.display='none'" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,0.45);z-index:9999;align-items:center;justify-content:center;padding:20px;">
+        <div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;max-width:88vw;max-height:88vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 50px rgba(15,23,42,0.2);">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc;">
+            <b id="map-preview-title" style="font-size:14px;color:#0f172a;">地图预览</b>
+            <div style="display:flex;gap:8px;">
+              <button id="map-preview-load-btn" class="btn primary" style="padding:4px 12px;font-size:12px;">导入此地图并开启定位</button>
+              <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="document.getElementById('map-preview-modal').style.display='none'">关闭</button>
+            </div>
+          </div>
+          <div style="padding:12px;background:#f1f5f9;overflow:auto;display:flex;align-items:center;justify-content:center;">
+            <img id="map-preview-img" src="" alt="Map Preview" style="max-width:80vw;max-height:72vh;image-rendering:pixelated;border:1px solid #cbd5e1;border-radius:6px;background:#ffffff;" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="lidar-card">
+      <div class="card-header" style="flex-wrap:wrap;gap:6px;">
+        <span>2D 激光雷达 (/scan)</span>
+        <div class="lidar-tools">
+          <span id="ld-status" class="badge" style="padding:2px 8px;font-size:11px;">离线</span>
+          <span id="ld-hz" class="badge" style="padding:2px 7px;font-size:11px;">0.0 Hz</span>
+          <span id="ld-min" class="badge" style="padding:2px 7px;font-size:11px;">最近: -- m</span>
+          <span id="ld-pts" class="badge" style="padding:2px 7px;font-size:11px;">0 点</span>
+          <button class="lidar-range-btn" data-r="2" onclick="setLidarRange(2)">2m</button>
+          <button class="lidar-range-btn active" data-r="4" onclick="setLidarRange(4)">4m</button>
+          <button class="lidar-range-btn" data-r="6" onclick="setLidarRange(6)">6m</button>
+          <button class="lidar-range-btn" data-r="10" onclick="setLidarRange(10)">10m</button>
+          <button id="ld-toggle-btn" class="btn active" style="padding:3px 10px;font-size:11.5px;" onclick="toggleLidarLive()">⏸ 暂停查看</button>
+        </div>
+      </div>
+      <div class="lidar-wrap">
+        <canvas id="lidarCanvas"></canvas>
+        <div id="lidar-offline-overlay" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;pointer-events:none;">
+          <div style="background:rgba(255,255,255,0.92);border:1px solid #cbd5e1;border-radius:10px;padding:10px 16px;text-align:center;box-shadow:0 4px 12px rgba(15,23,42,0.08);pointer-events:auto;">
+            <div style="font-size:12.5px;font-weight:700;color:#475569;margin-bottom:8px;">等待 /scan 雷达数据...</div>
+            <button id="ld-quick-start" class="btn primary" style="padding:5px 12px;font-size:12px;" onclick="quickStartLidar()">🚀 启动 2D 雷达</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    </div>
+
+    <div class="col">
+    <section class="card">
+      <div class="card-header">
+        <span>实时视觉画面 · VoxGuard 语义 BBox 叠加</span>
+        <span style="display:flex;align-items:center;gap:6px;">
+          <select id="cam-src-sel" onchange="switchCamSource(this.value)" style="font-size:11.5px;padding:2px 6px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-weight:600;">
+            <option value="auto">自动检测</option>
+            <option value="csi">CSI 摄像头</option>
+            <option value="rgb">RGB 相机</option>
+            <option value="lane">CSI 车道识别调试 (/lane_detect/image_debug)</option>
+          </select>
+          <button class="log-btn" onclick="refreshCamSources()" title="刷新在线图像话题">↻</button>
+          <button class="log-btn" id="bbox-frame-btn" type="button" onclick="toggleBboxFrame()" disabled>推理帧自检</button>
+          <span id="v-backends" style="color:var(--muted);font-weight:500;font-size:11.5px;">--</span>
+        </span>
+      </div>
+      <div class="video-wrap">
+        <img id="main-vid-img" src="/api/camera/stream" alt="Vision Stream" onload="onMainVidLoad()" onerror="onMainVidError()" />
+        <img id="bbox-frame-img" class="bbox-frame" alt="慢脑本次推理帧" hidden />
+        <canvas id="bboxCanvas" class="bbox-overlay"></canvas>
+        <div class="vid-hud-tl">
+          <span id="vid-fps-tl">0.0 FPS</span>
+          <span id="vid-topic-tl" style="color:#0369a1;">/csi_camera/image_raw</span>
+          <span id="vox-slow-src-badge" class="badge" style="padding:1px 7px;font-size:10.5px;">慢脑图像源: 未收到图像</span>
+          <span id="lane-detect-badge" class="badge" style="padding:1px 7px;font-size:10.5px;">车道: 离线</span>
+        </div>
+        <div class="vid-offline" id="vid-offline">
+          <div id="vid-offline-msg">📷 当前摄像头离线，等待图像话题输入...</div>
+          <button class="btn primary" style="padding:5px 12px;font-size:12px;" onclick="reconnectMainCam()">重新连接</button>
+        </div>
+        <div class="vid-hud">
+          <span>检测目标 <b id="v-yolo" style="color:var(--accent);">0</b></span>
+          <span id="v-vid-fps">FPS: --</span>
+        </div>
+      </div>
+      <div class="mcam-grid" id="multi-cam-grid">
+        <div class="mcam-tile" data-topic="/camera/color/image_raw">
+          <div class="mcam-head">
+            <div>
+              <div class="mcam-title">① Orbbec 深度相机 · 彩色主视角 <span class="mcam-bbox-tag" id="mcam-bbox-rgb" style="display:none;">🎯 VLM 叠框源</span></div>
+              <div class="mcam-sub">慢脑 VLM 3D 语义识别主源（实时叠加 BBox 与中心测距准星） · <code>/camera/color/image_raw</code></div>
+            </div>
+            <span class="badge mcam-st" id="mcam-st-rgb">○ 未启动</span>
+          </div>
+          <div class="mcam-body">
+            <img id="mcam-img-rgb" alt="Orbbec RGB" style="display:none;" />
+            <div class="mcam-offline" id="mcam-off-rgb">深度相机未启动 — 请开启顶部「深度摄像头」滑动开关（/camera/color/image_raw）</div>
+          </div>
+        </div>
+        <div class="mcam-tile" data-topic="/camera/depth/image_raw">
+          <div class="mcam-head">
+            <div>
+              <div class="mcam-title">② Orbbec 深度相机 · 距离热力图</div>
+              <div class="mcam-sub">近暖远冷 3D 测距视图（用于障碍物距离采样） · <code>/camera/depth/image_raw</code></div>
+            </div>
+            <span class="badge mcam-st" id="mcam-st-depth">○ 未启动</span>
+          </div>
+          <div class="mcam-body">
+            <img id="mcam-img-depth" alt="Orbbec Depth Heatmap" style="display:none;" />
+            <div class="mcam-offline" id="mcam-off-depth">深度相机未启动 — 请开启顶部「深度摄像头」滑动开关（/camera/depth/image_raw）</div>
+          </div>
+        </div>
+        <div class="mcam-tile" data-topic="/csi_camera/image_raw">
+          <div class="mcam-head">
+            <div>
+              <div class="mcam-title">③ CSI 广角相机 · 原始前视画面 <span class="mcam-bbox-tag warn" id="mcam-bbox-csi" style="display:none;">⚠ 慢脑热备叠框中</span></div>
+              <div class="mcam-sub">地面前视原图（深度相机离线时自动接管慢脑热备） · <code>/csi_camera/image_raw</code></div>
+            </div>
+            <span class="badge mcam-st" id="mcam-st-csi">○ 未启动</span>
+          </div>
+          <div class="mcam-body">
+            <img id="mcam-img-csi" alt="CSI Raw" style="display:none;" />
+            <div class="mcam-offline" id="mcam-off-csi">CSI 摄像头未启动 — 请开启顶部「CSI 摄像头」滑动开关（/csi_camera/image_raw）</div>
+          </div>
+        </div>
+        <div class="mcam-tile" data-topic="/lane_detect/image_debug">
+          <div class="mcam-head">
+            <div>
+              <div class="mcam-title">④ CSI 车道线识别 · 鸟瞰调试分屏</div>
+              <div class="mcam-sub">左：原图反投影车道区 | 右：IPM 鸟瞰滑窗拟合曲线 · <code>/lane_detect/image_debug</code></div>
+            </div>
+            <span class="badge mcam-st" id="mcam-st-lane">○ 未启动</span>
+          </div>
+          <div class="mcam-body">
+            <img id="mcam-img-lane" alt="CSI Lane Debug" style="display:none;" />
+            <div class="mcam-offline" id="mcam-off-lane">CSI 车道识别未启动 — 请开启顶部「CSI 摄像头」滑动开关（/lane_detect/image_debug）</div>
+          </div>
+        </div>
+      </div>
+      <div class="vox-lat-bar">
+        <span style="font-weight:700;color:#0f172a;">🧠 慢脑延迟</span>
+        <div class="lat-track" title="蓝: 视觉+提示编码 | 橙: 文本解码">
+          <div id="lat-seg-p" class="lat-seg-p" style="width:30%;"></div>
+          <div id="lat-seg-d" class="lat-seg-d" style="width:70%;"></div>
+        </div>
+        <span class="mono" id="vox-lat-txt" style="font-size:11.5px;">编码 --ms + 解码 --ms = --s</span>
+        <span class="badge" id="vox-anchor-badge" style="padding:2px 8px;font-size:11px;">锚定: 等待指令</span>
+      </div>
+      <div class="vox-cmd-bar">
+        <div class="vox-cmd-row">
+          <input id="vox-cmd-inp" placeholder="输入 VoxGuard 语义安全指令（回车发送，↑/↓ 翻阅历史）..." onkeydown="handleVoxCmdKey(event)" />
+          <button class="btn primary" style="padding:5px 12px;font-size:12px;" onclick="sendVoxCmd()">下发指令</button>
+          <button class="btn" style="padding:5px 10px;font-size:12px;color:#b91c1c;border-color:#fecaca;" onclick="clearVoxAnchor()" title="清除当前锚定 BBox 与安全圈">清除目标</button>
+        </div>
+        <div class="chip-row">
+          <button class="chip" onclick="sendVoxCmd('离行人远一点 1.5m')">离行人远一点 1.5m</button>
+          <button class="chip" onclick="sendVoxCmd('绕开前面锥桶 1.8m')">绕开锥桶 1.8m</button>
+          <button class="chip" onclick="sendVoxCmd('避开箱子 1.2m')">避开箱子 1.2m</button>
+          <button class="chip ctl" onclick="sendVoxCmd('注意旁边小车 1.0m')">注意小车 1.0m</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <span>驾驶控制 (支持键盘 W/A/S/D 与 Space 急停)</span>
+      </div>
+      <div class="card-body">
+        <div class="drive-grid">
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;gap:8px;">
+              <button class="btn" id="btn-manual" style="flex:1;padding:9px;" onclick="setMode('MANUAL')">手动模式</button>
+              <button class="btn" id="btn-auto" style="flex:1;padding:9px;" onclick="setMode('AUTO')">自动驾驶 (AUTO)</button>
+            </div>
+            <button class="btn estop" id="btn-estop" onclick="triggerEstop()">红色一键急停 (SPACE)</button>
+            <button class="btn" id="btn-estop-release" onclick="releaseEstop()" disabled>解除急停</button>
+            <div class="mini-stats">
+              <div class="stat"><div class="l">前方雷达最近距离</div><div class="v" id="d-front">-- cm</div></div>
+              <div class="stat"><div class="l">防撞强制刹停阈值</div><div class="v" id="d-stop">25 cm</div></div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;">
+              <div class="slider-row"><span>遥控油门 vx</span><input type="range" id="drv-vx" min="50" max="300" step="10" value="100" oninput="document.getElementById('drv-vx-v').textContent=this.value" /><span class="mono" id="drv-vx-v">100</span></div>
+              <div class="slider-row"><span>遥控转向量</span><input type="range" id="drv-st" min="100" max="1500" step="50" value="250" oninput="document.getElementById('drv-st-v').textContent=this.value" /><span class="mono" id="drv-st-v">250</span></div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;padding:8px 10px;">
+              <button type="button" class="btn primary" id="btn-servo-sweep" style="width:100%;padding:8px 10px;font-weight:700;" onclick="toggleServoSweep()">🔁 一键舵机循环测试 (最右 2s ↔ 中间 2s)</button>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11.5px;color:#334155;">
+                <select id="servo-sweep-mode" style="flex:1;padding:3px 6px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#0f172a;">
+                  <option value="right_center" selected>最右 ↔ 中间 (等2s循环)</option>
+                  <option value="right_center_left">最右 → 中 → 最左 → 中 (等2s)</option>
+                </select>
+                <label style="display:inline-flex;align-items:center;gap:3px;">打角量<input id="servo-sweep-max" type="number" min="150" max="1500" step="25" value="1425" style="width:58px;padding:2px 5px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;" /></label>
+              </div>
+              <div id="servo-sweep-status" class="mono" style="font-size:11px;color:#0369a1;">待机（零车速，点击上方按钮自动循环打舵）</div>
+            </div>
+          </div>
+          <div class="dpad">
+            <div></div>
+            <button class="btn" onmousedown="drive(0.3,0)" onmouseup="drive(0,0)" ontouchstart="drive(0.3,0)" ontouchend="drive(0,0)">▲<br/>W</button>
+            <div></div>
+            <button class="btn" onmousedown="drive(0,0.8)" onmouseup="drive(0,0)" ontouchstart="drive(0,0.8)" ontouchend="drive(0,0)">◀<br/>A</button>
+            <button class="btn" onclick="drive(0,0)">■<br/>停</button>
+            <button class="btn" onmousedown="drive(0,-0.8)" onmouseup="drive(0,0)" ontouchstart="drive(0,-0.8)" ontouchend="drive(0,0)">▶<br/>D</button>
+            <div></div>
+            <button class="btn" onmousedown="drive(-0.2,0)" onmouseup="drive(0,0)" ontouchstart="drive(-0.2,0)" ontouchend="drive(0,0)">▼<br/>S</button>
+            <div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+    </div>
+  </div>
+
+  <!-- Removed legacy guide section to maximize core SLAM/Camera/Log workspace -->
+
+  <!-- Section 2: Autonomous Driving FSM Pipeline -->
+  <section class="card">
+    <div class="card-header">
+      <span>自动驾驶决策状态机 (FSM) &amp; 底盘 UART 实时帧</span>
+      <span class="mono" id="v-uart">TX: --</span>
+    </div>
+    <div class="fsm-bar">
+      <div class="fsm-node" id="fsm-MANUAL">MANUAL<br/>手动模式</div>
+      <div class="fsm-node" id="fsm-CRUISE">CRUISE<br/>自动巡线</div>
+      <div class="fsm-node" id="fsm-WAIT_LIGHT">WAIT_LIGHT<br/>红灯停车</div>
+      <div class="fsm-node" id="fsm-OBSTACLE_AVOID">AVOID<br/>障碍绕行</div>
+      <div class="fsm-node" id="fsm-EMERGENCY_BRAKE">LIDAR_STOP<br/>防撞刹停</div>
+      <div class="fsm-node" id="fsm-E_STOP">E_STOP<br/>一键急停</div>
+    </div>
+    <div class="info-strip">
+      <span id="v-reason">决策原因：--</span>
+      <span class="mic-meter">
+        <span id="v-voice" style="color:var(--muted);font-weight:600;">语音待命</span>
+        <span class="mic-track"><span class="mic-fill" id="mic-fill"></span></span>
+        <span class="mono" id="v-voice-hex">--</span>
+      </span>
+    </div>
+  </section>
+
+
+  <!-- Section 2.5: Hardware UART (/dev/ttyTHS1) Live TX/RX Debugger -->
+  <section class="card" id="uart-debug-card">
+    <div class="card-header">
+      <span>底盘 Type-C / 串口实时收发调试（支持 Type-C USB / Gadget / GPIO UART 自由切换）</span>
+      <span style="display:flex;gap:8px;align-items:center;">
+        <span class="badge ok" style="padding:2px 8px;font-size:11px;">🟢 常开实时接收中</span>
+        <span id="uart-hw-badge" class="badge">检测中...</span>
+        <span class="mono" style="font-size:12px;color:#2563eb;">TX: <b id="uart-tx-cnt">0</b></span>
+        <span class="mono" style="font-size:12px;color:#16a34a;">RX: <b id="uart-rx-cnt">0</b></span>
+      </span>
+    </div>
+    <div class="c63a-live-grid" id="c63a-live-grid">
+      <div class="c63a-metric"><div class="lbl">底盘模式 / 电池电压</div><div class="val" id="c63a-mode-v">-- · -- V</div></div>
+      <div class="c63a-metric"><div class="lbl">IMU 陀螺仪 Gyro (rad/s)</div><div class="val" id="c63a-gyro">0.000, 0.000, 0.000</div></div>
+      <div class="c63a-metric"><div class="lbl">IMU 加速度 Acc (m/s²)</div><div class="val" id="c63a-acc">0.000, 0.000, 0.000</div></div>
+      <div class="c63a-metric"><div class="lbl">已收帧统计 (IMU / 状态 / 旧帧)</div><div class="val" id="c63a-cnts">0 / 0 / 0</div></div>
+    </div>
+    <div class="uart-proto-bar">
+      <b>C63A 下行安全限幅（11B · 115200 8N1 · 需 10/20Hz 持续发送，<code>ctrl_mode=00</code> &amp; <code>safety_flag=00</code> 且遥控回中才生效）：</b><br/>
+      • <b>油门 <code>vx_mm_s</code></b>：硬限幅 <code>-300 ~ +300</code>（开环 PWM D13: 1313~1687µs，0=1500µs，非车速闭环）｜
+      • <b>舵机 <code>steer_cmd</code></b>：硬限幅 <code>-1500 ~ +1500</code>（直接转向量<b>非角度</b>，D12: 1100~1900µs，<b>首测先用 ±150 防机械顶死</b>）｜
+      • <b>横移 <code>vy</code></b>：强制固定 <code>0</code>
+    </div>
+    <div class="uart-builder">
+      <label>模式(ctrl_mode)
+        <select id="ub-state" class="inp" style="width:auto;padding:4px 6px;" onchange="updateUartPreview()">
+          <option value="0" selected>00 申请AUTO执行</option>
+          <option value="1">01 仅监视(不动作)</option>
+        </select>
+      </label>
+      <label>安全(safety_flag)
+        <select id="ub-flags" class="inp" style="width:auto;padding:4px 6px;" onchange="updateUartPreview()">
+          <option value="0" selected>00 允许执行</option>
+          <option value="1">01 禁止/停车</option>
+        </select>
+      </label>
+      <label>油门vx(±300)
+        <input id="ub-vx" type="number" class="inp" style="width:74px;padding:4px 6px;" value="0" step="50" min="-300" max="300" oninput="updateUartPreview()" />
+      </label>
+      <label>舵机量(±1500,首测±150)
+        <input id="ub-steer" type="number" class="inp" style="width:78px;padding:4px 6px;" value="0" step="50" min="-1500" max="1500" oninput="updateUartPreview()" />
+      </label>
+      <span class="uart-preview" id="ub-preview">7B 00 00 00 00 00 00 00 00 7B 7D</span>
+      <button class="btn primary" onclick="uartSendStructured()">发送此帧</button>
+      <button class="btn" onclick="uartQuick(0,0,0,0)">零速心跳(AUTO)</button>
+      <button class="btn" onclick="uartQuick(0,0,0,150)">舵机试探+150</button>
+      <button class="btn" onclick="uartQuick(0,0,0,0)">舵机回正(0)</button>
+      <button class="btn" onclick="uartQuick(0,0,0,-150)">舵机试探-150</button>
+      <button class="btn danger" onclick="uartQuick(1,1,0,0)">安全禁止(停)</button>
+    </div>
+    <div class="uart-toolbar">
+      <select id="uart-port-sel" class="inp" style="width:auto;min-width:210px;padding:5px 8px;" onchange="uartSwitchPort()"></select>
+      <select id="uart-baud-sel" class="inp" style="width:auto;padding:5px 8px;" onchange="uartSwitchPort()">
+        <option value="115200" selected>115200</option>
+        <option value="9600">9600</option>
+        <option value="57600">57600</option>
+        <option value="230400">230400</option>
+        <option value="921600">921600</option>
+      </select>
+      <button class="btn" onclick="uartSwitchPort('auto')" title="自动优先识别插入的 Type-C 串口">自动识别Type-C</button>
+      <button class="btn primary" onclick="uartSendChassis()">发送底盘测试帧 (12B)</button>
+      <button class="btn" onclick="uartSendBurst()">连续环回测试 (5帧)</button>
+      <select id="uart-send-mode" class="inp" style="width:auto;padding:5px 8px;">
+        <option value="hex">HEX</option>
+        <option value="ascii">ASCII</option>
+      </select>
+      <input id="uart-send-inp" class="inp" style="flex:1;min-width:220px;" placeholder="输入 HEX (如 AA 55 01 05 64 00 00 00 01 61 0D 0A) 或 ASCII 文本..." onkeydown="if(event.key==='Enter')uartSendCustom()" />
+      <button class="btn" onclick="uartSendCustom()">发送</button>
+      <button class="btn" id="uart-per-btn" onclick="uartPeriodic()">定时发送(100ms)</button>
+      <button class="btn danger" id="uart-stop-btn" onclick="uartStopSending()">停止向下位机发送</button>
+      <button class="btn" onclick="uartClear()">清空</button>
+    </div>
+    <div class="uart-log-box" id="uart-log-box">
+      <div style="color:var(--muted);padding:10px 0;text-align:center;">等待 UART 收发数据... 点击上方「发送底盘测试帧」或「连续环回测试」查看实时 TX/RX</div>
+    </div>
+  </section>
+
+  <!-- Section 3: Live Parameter Tuning (Flat, No Tabs) -->
+  <div>
+    <section class="card">
+      <div class="card-header">
+        <span>在线实时调参</span>
+        <button class="btn primary" onclick="pushParams(true)">保存参数到配置</button>
+      </div>
+      <div class="card-body">
+        <div class="slider-row"><span>ROI 顶边比例</span><input id="p-roi" type="range" min="0.35" max="0.75" step="0.02" value="0.56" oninput="pushParams(false)" /><span id="lv-roi">0.56</span></div>
+        <div class="slider-row"><span>车道分割阈值</span><input id="p-thr" type="range" min="0.15" max="0.80" step="0.02" value="0.45" oninput="pushParams(false)" /><span id="lv-thr">0.45</span></div>
+        <div class="slider-row"><span>PID 转向 Kp</span><input id="p-kp" type="range" min="0.2" max="3.0" step="0.1" value="1.2" oninput="pushParams(false)" /><span id="lv-kp">1.2</span></div>
+        <div class="slider-row"><span>基准速度 m/s</span><input id="p-spd" type="range" min="0.10" max="0.60" step="0.05" value="0.25" oninput="pushParams(false)" /><span id="lv-spd">0.25</span></div>
+        <div class="slider-row"><span>防撞刹停 cm</span><input id="p-stp" type="range" min="15" max="60" step="5" value="25" oninput="pushParams(false)" /><span id="lv-stp">25</span></div>
+        <div class="slider-row"><span>YOLO 置信度</span><input id="p-yc" type="range" min="0.20" max="0.80" step="0.05" value="0.35" oninput="pushParams(false)" /><span id="lv-yc">0.35</span></div>
+        <div id="save-msg" style="font-size:12px;color:#15803d;font-weight:600;min-height:16px;"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Section 4: AI Voice Copilot + Offline CI1302 Commands & Custom Rules (Flat, No Tabs) -->
+  <div class="row-equal">
+    <section class="card">
+      <div class="card-header">
+        <span>AI 语音副驾（有网云端 DeepSeek · 断网自动切本地）</span>
+        <span style="display:flex;gap:6px;align-items:center;">
+          <span id="ai-mode-badge" class="badge">检测中...</span>
+          <button class="chip ctl" id="btn-always" onclick="toggleAlwaysListen()">🎙 免唤醒实时: 开</button>
+          <button class="log-btn" onclick="postJson('/api/chat/clear',{})">清空记录</button>
+          <button class="log-btn" onclick="toggleAiCfg()">API 设置</button>
+        </span>
+      </div>
+      <div class="card-body">
+        <div class="ai-cfg" id="ai-cfg">
+          <input id="ai-url" placeholder="云端 Base URL" />
+          <input id="ai-key" type="password" placeholder="云端 API Key" />
+          <input id="ai-cmodel" placeholder="云端模型 (deepseek-chat)" />
+          <input id="ai-omodel" placeholder="本地 Ollama 模型" />
+          <button class="btn primary" style="grid-column:span 2;" onclick="saveAiCfg()">保存并检测网络</button>
+        </div>
+        <div class="tts-bar">
+          <div class="tts-field">
+            <span style="color:var(--muted);">语音音色</span>
+            <select id="tts-voice" onchange="pushTtsCfg()">
+              <option value="zh-CN-XiaoxiaoNeural">☁ 晓晓 (云端温暖女声)</option>
+              <option value="zh-CN-YunxiNeural">☁ 云希 (云端阳光男声)</option>
+              <option value="zh-CN-YunjianNeural">☁ 云健 (云端播音男声)</option>
+              <option value="zh-CN-XiaoyiNeural">☁ 晓伊 (云端活泼女声)</option>
+              <option value="zh-CN-liaoning-XiaobeiNeural">☁ 晓北 (云端东北方言)</option>
+              <option value="zh-CN-shaanxi-XiaoniNeural">☁ 晓妮 (云端陕西方言)</option>
+              <option value="local-fast">⚡ 本地离线女声 (断网备用)</option>
+            </select>
+          </div>
+          <div class="tts-field">
+            <span style="color:var(--muted);">播报音量 <b id="lv-tvol" style="color:var(--accent);">45%</b></span>
+            <input id="tts-vol" type="range" min="0" max="100" step="5" value="45" oninput="pushTtsCfg()" />
+          </div>
+          <div class="tts-field">
+            <span style="color:var(--muted);">语速 <b id="lv-trate" style="color:var(--accent);">+10%</b></span>
+            <input id="tts-rate" type="range" min="-30" max="40" step="5" value="10" oninput="pushTtsCfg()" />
+          </div>
+          <div style="display:flex;flex-direction:column;gap:5px;align-items:flex-end;">
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-weight:600;"><input id="tts-en" type="checkbox" checked onchange="pushTtsCfg()" />朗读</label>
+            <button class="log-btn" onclick="postJson('/api/tts/test',{})">试听</button>
+          </div>
+        </div>
+        <div class="ai-log" id="ai-log">
+          <div class="ai-msg a">喊“小创小创”即可连续对话，或直接在此输入提问并控制小车。</div>
+        </div>
+        <div class="chip-row">
+          <button class="chip" onclick="askAi('汇报一下当前路况和小车状态')">汇报路况</button>
+          <button class="chip ctl" onclick="askAi('前面安全吗？安全就开启自动驾驶')">安全则自动驾驶</button>
+          <button class="chip warn" onclick="askAi('立刻停车')">立刻停车</button>
+        </div>
+        <div class="ai-input-row">
+          <input id="ai-input" placeholder="输入问题按回车发送..." onkeydown="if(event.key==='Enter')askAi()" />
+          <button class="btn primary" onclick="askAi()">发送</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <span>离线语音词库 &amp; 自定义规则（唤醒词：小创小创）</span>
+      </div>
+      <div class="card-body">
+        <div>
+          <div class="v-group-title">模块硬件音量与播报开关</div>
+          <div class="chip-row">
+            <button class="chip" onclick="sendVoice('vol_min')">最小音量</button>
+            <button class="chip" onclick="sendVoice('vol_down')">减小</button>
+            <button class="chip" onclick="sendVoice('vol_mid')">中等</button>
+            <button class="chip" onclick="sendVoice('vol_up')">增大</button>
+            <button class="chip" onclick="sendVoice('unmute')">开启播报</button>
+            <button class="chip warn" onclick="sendVoice('mute')">关闭播报</button>
+          </div>
+        </div>
+        <div>
+          <div class="v-group-title">离线控制词 &amp; 赛道真人播报词</div>
+          <div class="chip-row">
+            <button class="chip ctl" onclick="sendVoice('开启巡线功能')">开启巡线</button>
+            <button class="chip ctl" onclick="sendVoice('开启避障功能')">开启避障</button>
+            <button class="chip warn" onclick="sendVoice('停止')">停止</button>
+            <button class="chip" onclick="sendVoice('立正')">立正</button>
+            <button class="chip" onclick="sendVoice('前进')">前进</button>
+            <button class="chip" onclick="sendVoice('后退')">后退</button>
+            <button class="chip" onclick="sendVoice('左转')">左转</button>
+            <button class="chip" onclick="sendVoice('右转')">右转</button>
+            <button class="chip" onclick="sendVoice('welcome')">播:欢迎你</button>
+            <button class="chip" onclick="sendVoice('obstacle')">播:障碍物</button>
+            <button class="chip" onclick="sendVoice('red_light')">播:红灯</button>
+            <button class="chip" onclick="sendVoice('green_light')">播:绿灯</button>
+            <button class="chip" onclick="sendVoice('parked')">播:泊车</button>
+          </div>
+        </div>
+        <div>
+          <div class="v-group-title">自定义离线发送 &amp; 回复规则</div>
+          <div class="cv-form">
+            <input id="cv-name" placeholder="规则名" />
+            <input id="cv-tx" placeholder="Hex帧" value="AA 55 00 66 FB" />
+            <select id="cv-act">
+              <option value="NONE">无动作</option>
+              <option value="AUTO">自动巡线</option>
+              <option value="E_STOP">一键急停</option>
+              <option value="MANUAL">手动模式</option>
+              <option value="FORWARD">前进</option>
+            </select>
+            <select id="cv-reply">
+              <option value="AA 55 FF 0F FB|欢迎你">回:欢迎你</option>
+              <option value="AA 55 FF 07 FB|重新出发">回:重新出发</option>
+              <option value="AA 55 FF 05 FB|前方有障碍物">回:有障碍物</option>
+              <option value="AA 55 FF 0B FB|识别到红灯">回:红灯</option>
+              <option value="AA 55 FF 0C FB|识别到绿灯">回:绿灯</option>
+              <option value="AA 55 FF 0A FB|识别到停车">回:停车</option>
+              <option value="AA 55 FF 06 FB|完成泊车">回:完成泊车</option>
+              <option value="|不播报">回:不播报</option>
+            </select>
+            <button class="btn primary" onclick="addCustomRule()">保存</button>
+          </div>
+          <div class="cv-list" id="cv-list" style="margin-top:8px;"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Section 5: Standalone Data Recording (Record) Card -->
+  <section class="card" id="record-card">
+    <div class="card-header">
+      <span>数据录制（ROS 2 Bag Record）</span>
+      <span style="display:flex;align-items:center;gap:8px;">
+        <span id="rec-status-badge" class="badge">未录制</span>
+        <button id="btn-rec-start" class="btn primary" style="padding:4px 11px;font-size:12px;" onclick="toggleRecord(true)">开始录制</button>
+        <button id="btn-rec-stop" class="btn" style="padding:4px 11px;font-size:12px;" onclick="toggleRecord(false)">停止录制</button>
+        <button class="log-btn" onclick="showLog('bag_record')">查看日志</button>
+      </span>
+    </div>
+    <div class="info-strip">
+      <span id="rec-desc">录制话题：/tf、/odom、/scan、/cmd_vel、/voxguard/semantic_anchors、/voxguard/slow_brain_status、/voxguard/tracked_obstacles</span>
+      <span class="mono" id="rec-pids">PID: --</span>
+    </div>
+  </section>
+</main>
+
+  <script src="/static/js/app.js?v=1216servo-center"></script>
+  <script src="/static/js/safety_guard.js?v=1216servo-center"></script>
+  <script src="/static/js/panel_vision.js?v=1216a"></script>
+  <script src="/static/js/device_switches.js?v=1216a"></script>
+  <script src="/static/js/panel_lidar_map.js?v=1216a"></script>
+  <script src="/static/js/panel_nav_route.js?v=1216a"></script>
+  <script>
+async function restartMapping() {
+  if (!confirm('确认清空当前地图并从零重新建图吗？')) return;
+  const btn = document.getElementById('btn-reset-map');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 重置中...'; }
+  mapImg = null; mapVersion = -1; window._mapAutoCentered = false;
+  opStart('🔄 正在清空旧图并重启建图...', 25);
+  try {
+    const r = await fetch('/api/map/reset', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+    const d = await r.json();
+    if (d.ok) {
+      opLog(`✓ 已下发重启指令（模式: ${d.mode || 'ekf_fusion'}），等待雷达 10Hz 与首帧地图...`, 65, 'busy');
+      window._opWaitMap = true;
+      showToast(`正在以 ${d.mode || '当前'} 模式重新建图...`, 'ok');
+    } else {
+      opLog(`✖ 重新建图失败: ${d.error || '未知错误'}`, 0, 'err');
+      showToast('重新建图失败: ' + (d.error || '未知错误'), 'err');
+    }
+  } catch (e) {
+    opLog(`✖ 重新建图请求异常: ${e}`, 0, 'err');
+    showToast('重新建图请求失败: ' + e, 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 重新建图'; }
+  }
+}
+</script>
+</body>
+</html>

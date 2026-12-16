@@ -1,0 +1,46 @@
+{
+  "notes": [
+    "Synthetic data"
+  ],
+  "odometry_topic": "synthetic",
+  "tracker_topic": "synthetic",
+  "task_duration_s": 2.0,
+  "path_length_m": 2.0,
+  "min_distance_m": 0.5,
+  "violation_rate": 0.55,
+  "violation_observed_s": 2.0,
+  "distance_observed_s": 2.0,
+  "linear_mean_abs_accel_m_s2": 0.0,
+  "angular_mean_abs_accel_rad_s2": 0.0,
+  "linear_mean_abs_jerk_m_s3": 0.0,
+  "angular_mean_abs_jerk_rad_s3": 0.0,
+  "fast_tracking_hz": 10.0,
+  "latency_ms": {
+    "prompt_ms": {
+      "n": 1,
+      "mean": 350.0,
+      "p50": 350,
+      "p95": 350.0
+    },
+    "decode_ms": {
+      "n": 1,
+      "mean": 828.0,
+      "p50": 828,
+      "p95": 828.0
+    },
+    "total_ms": {
+      "n": 1,
+      "mean": 1178.0,
+      "p50": 1178,
+      "p95": 1178.0
+    }
+  },
+  "human_ids": [],
+  "max_gap_s": 0.5,
+  "definitions": {
+    "distance": "Center distance in map, tracked targets except LOST; all IDs unless filtered.",
+    "violation": "Any selected target closer than its margin; left-held over adjacent valid frames. Unknown intervals excluded.",
+    "task_duration": "First to last odometry sample. Trim bag to task start/end before comparing.",
+    "smoothness": "Mean absolute finite-difference acceleration and jerk on odometry twist."
+  }
+}

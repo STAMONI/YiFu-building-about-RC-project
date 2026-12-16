@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoxGuard · 自动驾驶教学实验室</title>
+<link rel="stylesheet" href="/assets/expo.css">
+<script defer src="/assets/common.js"></script><script defer src="/assets/teaching.js"></script>
+</head>
+<body class="teaching">
+<div class="shell">
+  <header class="mast">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div><strong>VOX<span>GUARD</span></strong><small>本科生自动驾驶教学</small></div></div>
+    <nav class="top-nav" aria-label="平台"><a data-port="8080" href="/?view=expo">展览驾驶舱 ↗</a><span aria-current="page">教学实验室</span></nav>
+    <span class="chip"><i></i>零 ROS · 影子评测</span>
+  </header>
+  <main class="lab-main">
+    <section class="lab-intro"><div><p class="overline">AUTONOMY LAB</p><h1>自动驾驶实验室</h1><p>沿着感知、定位、规划与控制，运行你的第一个驾驶算法。</p></div><div class="lab-source"><label for="lab-mode">实验数据源</label><select id="lab-mode"><option value="replay">标准赛道回放</option><option value="live">实车影子 · Pure Pursuit</option></select><small id="lab-source-status" aria-live="polite">确定性测试场景</small></div></section>
+
+    <section class="panel architecture" aria-labelledby="architecture-title">
+      <div class="panel-head"><div><span class="overline">ARCHITECTURE & TELEMETRY</span><h2 id="architecture-title">自动驾驶模块与遥测</h2></div><span id="telemetry-source" class="tag">标准回放</span></div>
+      <div class="arch-grid">
+        <div class="pipeline"><div id="arch-buttons" class="pipe-buttons"></div><p id="module-detail" class="module-detail"></p></div>
+        <div class="chart-card"><div><b id="chart-title"></b><span id="chart-value" class="mono">—</span></div><canvas id="chart" aria-label="选中模块的遥测折线图"></canvas></div>
+        <div id="tuning" class="tuning"></div>
+      </div>
+    </section>
+
+    <div class="lab-workspace">
+      <section class="panel code-panel" aria-labelledby="code-title">
+        <div class="panel-head"><div><span class="overline">CODE SANDBOX</span><h2 id="code-title">算法实验</h2></div><span class="tag">PYTHON / NUMPY</span></div>
+        <label for="lab-select" class="visually-hidden">选择实验</label><select id="lab-select"></select>
+        <p id="lab-task" class="lab-task"></p>
+        <div class="editor" id="editor"><pre id="numbers" aria-hidden="true"></pre><div><pre id="highlight" aria-hidden="true"></pre><label for="code" class="visually-hidden">Python 实验代码</label><textarea id="code" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea></div></div>
+        <div class="editor-footer"><button id="reset-code">重置模板</button><span id="lab-status" role="status"></span><button id="run-code" class="primary">运行评测 <span aria-hidden="true">▸</span></button></div>
+      </section>
+
+      <section class="panel shadow-panel" aria-labelledby="shadow-title">
+        <div class="panel-head"><div><span class="overline">SHADOW MODE</span><h2 id="shadow-title">双轨迹对比</h2></div><button id="play-shadow" class="icon-btn" aria-label="播放轨迹" title="播放轨迹">▷</button></div>
+        <div class="shadow-canvas"><canvas id="shadow" aria-label="参考算法和学生算法轨迹"></canvas><span id="shadow-empty">运行实验后生成对比轨迹</span></div>
+        <div class="lab-legend"><span><i class="line green"></i>参考算法</span><span><i class="line cyan dashed"></i>学生算法</span><span id="guard" class="tag">护栏待评测</span></div>
+        <div class="scores" aria-live="polite">
+          <div><small>横向贴合</small><b id="score-tracking">—</b><span> / 100</span></div>
+          <div><small>航向平稳</small><b id="score-smoothness">—</b><span> / 100</span></div>
+          <div><small>无碰撞与护栏</small><b id="score-safety">—</b><span> / 100</span></div>
+          <div><small id="latency-grade">耗时得分 · P95</small><b id="score-latency">—</b><span> ms</span></div>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel leaderboard" aria-labelledby="leader-title">
+      <div class="panel-head"><div><span class="overline">LEADERBOARD</span><h2 id="leader-title">课堂实验排行榜</h2></div><form id="submit-score"><label for="nickname" class="visually-hidden">显示昵称</label><input id="nickname" maxlength="28" placeholder="课堂昵称"><button id="save-score" disabled>提交标准评测</button></form></div>
+      <table><thead><tr><th scope="col">名次</th><th scope="col">昵称</th><th scope="col">综合分</th><th scope="col">P95 耗时</th></tr></thead><tbody id="rankings"></tbody></table>
+    </section>
+  </main>
+  <footer class="statusline"><span><i class="dot"></i>模拟安全护栏 · 学生输出仅用于评分</span><span>VOXGUARD · UNDERGRADUATE LAB</span><time id="clock"></time></footer>
+</div>
+<div id="notice" class="notice" aria-live="polite"></div>
+</body>
+</html>

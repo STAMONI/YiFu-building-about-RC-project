@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Runtime secrets, caches, backups & stage dirs in web_console
+web_console/.expo-data/
+web_console/.expo-backup-*/
+web_console/.expo-stage/
+web_console/.expo-console.log
+web_console/.expo-console.pid
+*.sqlite
+*.sqlite3
+
+# Logs, rosbag recordings & temp files
+logs/
+bags/
+.cockpit-deploy/
+outputs/*.json
+*.log
+*.pid
+*.tmp
+*.bak
+
+# Large model weights & binaries
+*.gguf
+*.bin
+*.pt
+*.pth
+*.onnx
+*.engine
+*.plan
+*.safetensors
+*.tgz
+*.tar.gz
+*.zip
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

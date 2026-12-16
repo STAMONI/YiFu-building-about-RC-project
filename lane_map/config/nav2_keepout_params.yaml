@@ -1,0 +1,105 @@
+# ==============================================================================
+# VoxGuard Nav2 KeepoutFilter Costmap Parameter Template
+# ==============================================================================
+# Purpose:
+#   Standard Nav2 global_costmap and local_costmap snippets for "Dual-Map
+#   Separation":
+#     1) Real room LiDAR SLAM / AMCL map (/map) -> robot localization + real walls
+#     2) CAD road keepout mask (/keepout_filter_mask via /costmap_filter_info)
+#        -> enforces drivable lane & 6 parking bays, blocks outside & 5 islands
+#
+# Track Geometry & Inflation Note:
+#   - Net lane width: 0.80 m
+#   - Preset inflation_radius: 0.18 m (fits within 0.80 m lane width with ample
+#     passable corridor for the miniature RC car while keeping safe wall margin).
+#   - Merge the `filters` and `keepout_filter` blocks into your Nav2 params YAML
+#     when bringing up nav2_bringup.
+# ==============================================================================
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      update_frequency: 1.0
+      publish_frequency: 1.0
+      global_frame: map
+      robot_base_frame: base_link
+      use_sim_time: false
+      resolution: 0.02
+      track_unknown_space: true
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      filters: ["keepout_filter"]
+
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: true
+
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        observation_sources: scan
+        scan:
+          topic: /scan
+          max_obstacle_height: 2.0
+          clearing: true
+          marking: true
+          data_type: "LaserScan"
+          raytrace_max_range: 5.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 4.5
+          obstacle_min_range: 0.0
+
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 5.0
+        inflation_radius: 0.18
+
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: true
+        filter_info_topic: "/costmap_filter_info"
+        transform_tolerance: 0.2
+
+      always_send_full_costmap: true
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 5.0
+      publish_frequency: 2.0
+      global_frame: odom
+      robot_base_frame: base_link
+      use_sim_time: false
+      rolling_window: true
+      width: 3
+      height: 3
+      resolution: 0.02
+      plugins: ["obstacle_layer", "inflation_layer"]
+      filters: ["keepout_filter"]
+
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        observation_sources: scan
+        scan:
+          topic: /scan
+          max_obstacle_height: 2.0
+          clearing: true
+          marking: true
+          data_type: "LaserScan"
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 3.5
+          obstacle_min_range: 0.0
+
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 5.0
+        inflation_radius: 0.18
+
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: true
+        filter_info_topic: "/costmap_filter_info"
+        transform_tolerance: 0.2
+
+      always_send_full_costmap: true

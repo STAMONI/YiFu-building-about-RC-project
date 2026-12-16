@@ -1,0 +1,7 @@
+image: lane_keepout_mask.pgm
+mode: trinary
+resolution: 0.0200
+origin: [-4.305502196415121, -1.9484986170228669, -0.03490658503988659]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196
