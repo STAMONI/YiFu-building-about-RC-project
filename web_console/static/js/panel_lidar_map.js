@@ -71,7 +71,7 @@ function draw() {
       window._dispPose = { x: tx, y: ty, yaw: tyaw };
     } else {
       // Time-based smooth tracking (tau=0.14s) eliminates jump-stop stutter between SSE frames
-      const a = 1 - Math.exp(-dt / 0.14);
+      const a = 1 - Math.exp(-dt / 0.035);
       window._dispPose.x += (tx - window._dispPose.x) * a;
       window._dispPose.y += (ty - window._dispPose.y) * a;
       const dy = Math.atan2(Math.sin(tyaw - window._dispPose.yaw), Math.cos(tyaw - window._dispPose.yaw));

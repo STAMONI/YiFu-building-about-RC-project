@@ -32,6 +32,14 @@ function renderNavPanel() {
   navElem('route-save').disabled = !!navPanel.pending || !r.recording || r.count < 3;
   navElem('route-clear').disabled = !!navPanel.pending || !r.count;
   navElem('route-loop').disabled = !!busy || !!r.recording || (r.count || 0) < 3;
+  if (navElem('route-oneway')) navElem('route-oneway').disabled = !!busy || !!r.recording || (r.count || 0) < 3;
+  const rs = navElem('route-stop');
+  if (rs) {
+    const canStop = !!(n.active || r.looping);
+    rs.disabled = !canStop;
+    rs.style.background = canStop ? '#dc2626' : '';
+    rs.style.color = canStop ? '#ffffff' : '#b91c1c';
+  }
   navElem('nav-message').textContent = navPanel.notice || (n.relocalizing ? '正在全局扫描匹配'
     : (n.state === 'IDLE' && n.relocalize_msg) || n.msg || '待机');
   navElem('route-message').textContent = [
@@ -187,3 +195,34 @@ async function pollNavPanel() {
   }
 }
 pollNavPanel();
+
+
+async function syncNavTuning() {
+  const payload = {
+    max_vx: Number(navElem('nav-cfg-vx')?.value || 180),
+    lookahead_m: Number(navElem('nav-cfg-la')?.value || 0.36),
+    kp: Number(navElem('nav-cfg-kp')?.value || 1.2),
+    kd: Number(navElem('nav-cfg-kd')?.value || 0.10),
+    use_keepout: !!navElem('nav-cfg-ko')?.checked,
+  };
+  try {
+    await navFetch('/api/nav/config', payload);
+    if (typeof showToast === 'function') showToast(`已更新循迹参数：vx=${payload.max_vx} 前瞻=${payload.lookahead_m}m Kp=${payload.kp}`, 'ok');
+  } catch (e) {
+    if (typeof showToast === 'function') showToast('参数更新失败: ' + e.message, 'err');
+  }
+}
+if (navElem('route-oneway')) {
+  navElem('route-oneway').onclick = () => {
+    if (confirm('确认车辆和场地安全，沿已保存路线【单程行驶到终点停靠】？')) {
+      navAction('/api/route/loop', { motion_confirmed: true, one_way: true });
+    }
+  };
+}
+
+if (navElem('route-stop')) {
+  navElem('route-stop').onclick = () => {
+    navAction('/api/nav/cancel', { reason: '用户点击停止循环' });
+    if (typeof showToast === 'function') showToast('已停止循环巡航并停车', 'warn');
+  };
+}

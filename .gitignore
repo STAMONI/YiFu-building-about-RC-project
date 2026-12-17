@@ -44,3 +44,19 @@ outputs/*.json
 Thumbs.db
 .vscode/
 .idea/
+
+# Local credentials, ROS build outputs and editor artifacts
+**/operator-token
+*.token
+*.key
+*.pem
+.env
+.env.*
+.mypy_cache/
+build/
+install/
+log/
+*.sock
+*.swp
+*.swo
+*~

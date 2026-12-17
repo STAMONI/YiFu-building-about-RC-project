@@ -1,0 +1,20 @@
+[Unit]
+Description=VoxGuard private Web/IMU backend
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=nvidia
+WorkingDirectory=/home/nvidia/VoxGuard/web_console
+ExecStart=/home/nvidia/VoxGuard/web_console/autostart/start_legacy_backend.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+SyslogIdentifier=voxguard-legacy-backend
+
+[Install]
+WantedBy=multi-user.target

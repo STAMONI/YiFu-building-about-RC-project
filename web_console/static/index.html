@@ -146,8 +146,18 @@
           <button type="button" class="btn" id="route-record">开始采集</button>
           <button type="button" class="btn" id="route-save" disabled>结束并保存</button>
           <button type="button" class="btn" id="route-clear">清除路线</button>
+          <button type="button" class="btn" id="route-oneway" disabled style="border-color:#059669;color:#047857;font-weight:600;">单程行驶</button>
           <button type="button" class="btn primary" id="route-loop" disabled>循环巡航</button>
+          <button type="button" class="btn" id="route-stop" style="border-color:#dc2626;color:#b91c1c;font-weight:700;" disabled>■ 停止循环</button>
           <span id="route-message">0 点</span>
+        </div>
+        <div class="nav-row" style="font-size:12px;background:#f8fafc;padding:5px 8px;border-radius:6px;border:1px solid #e2e8f0;">
+          <strong>循迹调参</strong>
+          <label>速度 <input id="nav-cfg-vx" type="range" min="150" max="300" step="10" value="180" style="width:68px;vertical-align:middle;" oninput="document.getElementById('nav-cfg-vx-v').textContent=this.value" onchange="syncNavTuning()" /> <b class="mono" id="nav-cfg-vx-v">180</b></label>
+          <label>前瞻(m) <input id="nav-cfg-la" type="number" min="0.22" max="0.90" step="0.04" value="0.48" style="width:52px;padding:1px 4px;border:1px solid #cbd5e1;border-radius:4px;" onchange="syncNavTuning()" /></label>
+          <label>Kp <input id="nav-cfg-kp" type="number" min="0.2" max="3.0" step="0.1" value="0.82" style="width:48px;padding:1px 4px;border:1px solid #cbd5e1;border-radius:4px;" onchange="syncNavTuning()" /></label>
+          <label>Kd <input id="nav-cfg-kd" type="number" min="0.0" max="1.0" step="0.05" value="0.16" style="width:50px;padding:1px 4px;border:1px solid #cbd5e1;border-radius:4px;" onchange="syncNavTuning()" /></label>
+          <label style="cursor:pointer;"><input type="checkbox" id="nav-cfg-ko" checked onchange="syncNavTuning()" /> 避开禁行区</label>
         </div>
         <div class="nav-row">
           <strong>舵机</strong>
@@ -659,12 +669,12 @@
   </section>
 </main>
 
-  <script src="/static/js/app.js?v=1216servo-center"></script>
-  <script src="/static/js/safety_guard.js?v=1216servo-center"></script>
-  <script src="/static/js/panel_vision.js?v=1216a"></script>
-  <script src="/static/js/device_switches.js?v=1216a"></script>
-  <script src="/static/js/panel_lidar_map.js?v=1216a"></script>
-  <script src="/static/js/panel_nav_route.js?v=1216a"></script>
+  <script src="/static/js/app.js?v=1217c"></script>
+  <script src="/static/js/safety_guard.js?v=1217c"></script>
+  <script src="/static/js/panel_vision.js?v=1217c"></script>
+  <script src="/static/js/device_switches.js?v=1217c"></script>
+  <script src="/static/js/panel_lidar_map.js?v=1217c"></script>
+  <script src="/static/js/panel_nav_route.js?v=1217c"></script>
   <script>
 async function restartMapping() {
   if (!confirm('确认清空当前地图并从零重新建图吗？')) return;

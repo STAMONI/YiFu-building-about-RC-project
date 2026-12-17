@@ -158,6 +158,8 @@ class NavRouteMixin:
 
     def _reset_nav_pid(self):
         self._nav_int = self._nav_prev_alpha = self._nav_prev_ts = self._nav_d_filt = 0.0
+        self._nav_prev_steer = 0
+        self._behind_frames = 0
 
     def _cancel_nav_locked(self, reason="导航已取消", stop_uart=False):
         was_active = self.nav_state["active"]
@@ -415,6 +417,7 @@ class NavRouteMixin:
 
     def start_route_loop(self, body):
         preview = body.get("dry_run") is True
+        one_way = body.get("one_way") is True
         if not preview and body.get("motion_confirmed") is not True:
             return {"ok": False, "error": "需要明确确认场地与车辆安全"}
         if not self._nav_plan_lock.acquire(blocking=False):
@@ -431,15 +434,18 @@ class NavRouteMixin:
                 keepout = self.nav_state["cfg"]["use_keepout"]
                 pose = self.pose["x"], self.pose["y"]
             messages = []
-            if math.dist(points[-1], points[0]) > 0.18:
+            if (not one_way) and math.dist(points[-1], points[0]) > 0.18:
                 back, msg = self._plan_astar_path(*points[-1], *points[0], use_keepout=keepout)
                 if not back:
                     return {"ok": False, "error": f"返程规划失败: {msg}"}
                 points.extend(back[:-1])
                 if msg:
                     messages.append(msg)
-            index = min(range(len(points)), key=lambda i: math.dist(pose, points[i]))
-            loop = points[index:] + points[:index]
+            if one_way:
+                loop = points
+            else:
+                index = min(range(len(points)), key=lambda i: math.dist(pose, points[i]))
+                loop = points[index:] + points[:index]
             approach = []
             if math.dist(pose, loop[0]) > 0.18:
                 approach, msg = self._plan_astar_path(*pose, *loop[0], use_keepout=keepout)
@@ -454,27 +460,58 @@ class NavRouteMixin:
                         or (self._drive_active and not preview)
                         or math.dist(pose, (self.pose["x"], self.pose["y"])) > 0.15):
                     return {"ok": False, "error": reason or "地图、位姿或导航状态已更新，请重试"}
-                return self._begin_nav_locked(approach + loop, None, "；".join(dict.fromkeys(messages)),
-                                              preview, loop_start=len(approach))
+                goal_pt = loop[-1] if one_way else None
+                lstart = None if one_way else len(approach)
+                return self._begin_nav_locked(approach + loop, goal_pt, "；".join(dict.fromkeys(messages)),
+                                              preview, loop_start=lstart)
         finally:
             self._nav_plan_lock.release()
 
     def _advance_waypoint_locked(self, path, x, y, looping):
-        if self._loop_crossing and math.dist((x, y), path[self._loop_start_idx]) <= 0.18:
-            self.route_state["lap"] += 1
-            self._loop_crossing = False
-        while self._nav_wp_idx < len(path) - 1 and math.dist((x, y), path[self._nav_wp_idx]) <= 0.18:
-            self._nav_wp_idx += 1
-        if looping and self._nav_wp_idx == len(path) - 1 and math.dist((x, y), path[-1]) <= 0.18:
-            self._nav_wp_idx = self._loop_start_idx
-            self._loop_crossing = True
+        n = len(path)
+        if n < 2:
+            return
+        cur = self._nav_wp_idx
+        if looping:
+            loop_len = max(1, n - self._loop_start_idx)
+            win = min(24, loop_len)
+            best_i = cur
+            best_d = math.dist((x, y), path[cur])
+            wrapped_best = False
+            for off in range(1, win + 1):
+                if cur + off < n:
+                    cand = cur + off
+                    did_wrap = False
+                else:
+                    cand = self._loop_start_idx + ((cur + off - self._loop_start_idx) % loop_len)
+                    did_wrap = True
+                d = math.dist((x, y), path[cand])
+                if d <= best_d + 0.02:
+                    best_d = d
+                    best_i = cand
+                    wrapped_best = did_wrap
+            if wrapped_best and best_i < cur:
+                self.route_state["lap"] += 1
+            self._nav_wp_idx = best_i
+        else:
+            end_i = min(n - 1, cur + 24)
+            best_i = cur
+            best_d = math.dist((x, y), path[cur])
+            for cand in range(cur + 1, end_i + 1):
+                d = math.dist((x, y), path[cand])
+                if d <= best_d + 0.02:
+                    best_d = d
+                    best_i = cand
+            while best_i < n - 1 and math.dist((x, y), path[best_i]) <= 0.20:
+                best_i += 1
+            self._nav_wp_idx = best_i
 
     def _lookahead_locked(self, path, x, y, yaw, looping):
         index = self._nav_wp_idx
         first = path[index]
         initial_angle = abs(_angle(math.atan2(first[1] - y, first[0] - x) - yaw))
         nominal = self.nav_state["cfg"]["lookahead_m"]
-        remaining = max(0.24, nominal - 0.12 * min(1.0, initial_angle / math.radians(45.0)))
+        remaining = max(0.28, nominal - 0.20 * min(1.0, initial_angle / math.radians(40.0)))
         target = x, y
         indices = chain(range(index, len(path)), range(self._loop_start_idx, index + 1) if looping else ())
         for i in indices:
@@ -527,26 +564,56 @@ class NavRouteMixin:
         alpha = _angle(math.atan2(target[1] - y, target[0] - x) - yaw)
         degrees = abs(math.degrees(alpha))
         nav.update(alpha_deg=round(math.degrees(alpha), 1), lookahead=[round(v, 3) for v in target])
+        # Debounce BEHIND_STOP (require 4 consecutive frames = 0.4s) so a single pose jitter never aborts a lap
         if degrees > (155 if looping else 135):
-            self._finish_nav_locked("BEHIND_STOP", "目标在车后方，已停车")
-            return
+            self._behind_frames = getattr(self, "_behind_frames", 0) + 1
+            if self._behind_frames >= 4:
+                self._finish_nav_locked("BEHIND_STOP", "目标在车后方，已停车")
+                return
+        else:
+            self._behind_frames = 0
+
         dt = _clamp(now - self._nav_prev_ts, 0.03, 0.3) if self._nav_prev_ts else 0.1
         rate = _angle(alpha - self._nav_prev_alpha) / dt if self._nav_prev_ts else 0.0
-        self._nav_d_filt = 0.75 * self._nav_d_filt + 0.25 * rate
-        self._nav_int = _clamp(self._nav_int + alpha * dt, -1.0, 1.0)
+        self._nav_d_filt = 0.70 * self._nav_d_filt + 0.30 * rate
+        # Conditional anti-windup: only integrate on gentle straight-line errors (<15 deg), decay rapidly in turns!
+        if degrees < 15.0:
+            self._nav_int = _clamp(self._nav_int + alpha * dt, -0.25, 0.25)
+        else:
+            self._nav_int *= 0.70
         self._nav_prev_alpha, self._nav_prev_ts = alpha, now
 
-        delta = math.atan2(2 * 0.22 * math.sin(alpha), max(0.22, math.dist((x, y), target)))
-        derivative_gain = _clamp((40.0 - degrees) / 20.0, 0.0, 1.0)
-        turn = delta / 0.5236 * cfg["kp"] + self._nav_int * cfg["ki"] + self._nav_d_filt * cfg["kd"] * derivative_gain
-        if degrees >= 35.0:
-            minimum = _clamp(0.85 + (degrees - 35.0) * 0.01, 0.85, 1.0)
-            turn = math.copysign(max(turn * math.copysign(1, alpha), minimum), alpha)
+        # Smooth Ackermann Pure Pursuit curvature (calibrated to measured R_min ~ 0.76m, L_eff = 0.26m, delta_max = 0.38 rad)
+        ld_act = max(0.26, math.dist((x, y), target))
+        delta = math.atan2(2.0 * 0.26 * math.sin(alpha), ld_act)
+        derivative_gain = _clamp((35.0 - degrees) / 20.0, 0.0, 1.0)
+        turn = (delta / 0.38) * cfg["kp"] + self._nav_int * cfg["ki"] + self._nav_d_filt * cfg["kd"] * derivative_gain
         turn = _clamp(turn, -1.0, 1.0)
+
         full_scale = 1500 if turn >= 0 else 1425
-        relative_steer = -round(turn * min(cfg["max_steer"], full_scale))
+        raw_rel_steer = -round(turn * min(cfg["max_steer"], full_scale))
+        # Steering slew-rate limiter (max 380 units per 0.1s tick) for silky smooth cornering & stable AMCL
+        prev_rel = getattr(self, "_nav_prev_steer", 0)
+        max_ds = 380
+        if raw_rel_steer - prev_rel > max_ds:
+            relative_steer = prev_rel + max_ds
+        elif raw_rel_steer - prev_rel < -max_ds:
+            relative_steer = prev_rel - max_ds
+        else:
+            relative_steer = raw_rel_steer
+        self._nav_prev_steer = relative_steer
         steer = calibrated_steer(relative_steer, full_scale)
-        scale = 0.55 if degrees >= 45 else 0.72 if degrees >= 25 else 1.0
+
+        # Corner pre-braking: peek ~0.85m ahead along the route to slow down BEFORE entering sharp turns
+        upcoming_deg = degrees
+        if len(path) >= 4:
+            n_p = len(path)
+            ahead_i = (self._nav_wp_idx + 5) % n_p if looping else min(n_p - 1, self._nav_wp_idx + 5)
+            far_pt = path[ahead_i]
+            if math.dist((x, y), far_pt) > 0.25:
+                far_a = abs(math.degrees(_angle(math.atan2(far_pt[1] - y, far_pt[0] - x) - yaw)))
+                upcoming_deg = max(degrees, far_a)
+        scale = 0.55 if upcoming_deg >= 35 else 0.75 if upcoming_deg >= 20 else 1.0
         vx = _clamp(round(cfg["max_vx"] * scale), 150, cfg["max_vx"])
         result = self.uart_mon.send_structured(0, 0, vx, 0, steer)
         if not result.get("ok"):
@@ -554,7 +621,12 @@ class NavRouteMixin:
             return
         self._drive_active = True
         self._last_drive_mono = now
-        nav.update(vx=vx, steer=steer)
+        cte_cm = round(math.dist((x, y), path[self._nav_wp_idx]) * 100.0, 1) if path else 0.0
+        if looping:
+            nav["msg"] = f"循迹第{self.route_state['lap']}圈 ({self._nav_wp_idx+1}/{len(path)}) · 偏线 {cte_cm:.0f}cm · 航向 {math.degrees(alpha):+.0f}° · vx={vx}"
+        else:
+            nav["msg"] = f"行驶中 · 距终点 {distance:.2f}m · 偏线 {cte_cm:.0f}cm · 航向 {math.degrees(alpha):+.0f}° · vx={vx}"
+        nav.update(vx=vx, steer=steer, cte_cm=cte_cm)
 
     def _get_servo_snapshot(self):
         with self.uart_mon.lock:
@@ -595,15 +667,65 @@ class NavRouteMixin:
         return {"ok": True, "relocalizing": True}
 
     def _run_relocalization(self, near_x=None, near_y=None):
-        ws = Path("/home/nvidia/jetson_robot_ws")
-        script = ws / "slam_mapping/scripts/global_scan_match_init.py"
-        extra = ""
-        if near_x is not None and near_y is not None:
-            extra = f" --near-x {float(near_x):.3f} --near-y {float(near_y):.3f}"
-        shell = f"source /opt/ros/humble/setup.bash && timeout 20s python3 {shlex.quote(str(script))}"
-        shell += f" --min-range 0.26 --max-range 8.5 --laser-offset-x -0.10{extra}"
         msg = "重定位未完成"
         try:
+            # Prefer instant in-memory relocalizer in imu_scan_localizer.py (< 0.4s, strict +/-1.2m local search)
+            status_path = Path("/tmp/imu_localizer_status.json")
+            use_imu_loc = False
+            if status_path.exists():
+                try:
+                    st = json.loads(status_path.read_text(encoding="utf-8"))
+                    if time.time() - float(st.get("ts", 0.0)) < 3.0:
+                        use_imu_loc = True
+                except Exception:
+                    pass
+            if use_imu_loc:
+                req_id = f"reloc_{int(time.time() * 1000)}"
+                req = {
+                    "req_id": req_id,
+                    "near_x": float(near_x) if near_x is not None else None,
+                    "near_y": float(near_y) if near_y is not None else None,
+                    "radius_m": 1.2,
+                }
+                req_path = Path("/tmp/imu_localizer_req.json")
+                resp_path = Path("/tmp/imu_localizer_resp.json")
+                tmp_path = Path(f"/tmp/imu_localizer_req.json.tmp.{os.getpid()}")
+                tmp_path.write_text(json.dumps(req, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp_path, req_path)
+
+                deadline = time.monotonic() + 4.0
+                got = None
+                while time.monotonic() < deadline:
+                    time.sleep(0.03)
+                    if not resp_path.exists():
+                        continue
+                    try:
+                        data = json.loads(resp_path.read_text(encoding="utf-8"))
+                        if data.get("req_id") == req_id:
+                            got = data
+                            break
+                    except Exception:
+                        pass
+                if got is not None:
+                    if got.get("ok"):
+                        tag = "指定位置精准校准" if got.get("mode") == "local" else "全图 360° 匹配"
+                        msg = (
+                            f"{tag}完成 ({got.get('x', 0):.2f}, {got.get('y', 0):.2f}, "
+                            f"{got.get('yaw_deg', 0):.0f}°) · 命中率 {got.get('hit10', 0):.0f}% · "
+                            f"{got.get('ms', 0):.0f}ms"
+                        )
+                    else:
+                        msg = f"重定位失败：{got.get('error', '未知错误')}"
+                    return
+
+            # Fallback to legacy global_scan_match_init.py when imu_scan_localizer is not running
+            ws = Path("/home/nvidia/jetson_robot_ws")
+            script = ws / "slam_mapping/scripts/global_scan_match_init.py"
+            extra = ""
+            if near_x is not None and near_y is not None:
+                extra = f" --near-x {float(near_x):.3f} --near-y {float(near_y):.3f}"
+            shell = f"source /opt/ros/humble/setup.bash && timeout 20s python3 {shlex.quote(str(script))}"
+            shell += f" --min-range 0.26 --max-range 3.8 --laser-offset-x -0.10{extra}"
             proc = subprocess.run(["bash", "-c", shell], cwd=ws, capture_output=True, text=True, timeout=22)
             try:
                 (ws / "logs/global_init.log").write_text((proc.stdout or "") + (proc.stderr or ""), encoding="utf-8")

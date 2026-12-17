@@ -30,7 +30,7 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from action_msgs.srv import CancelGoal
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import OccupancyGrid
-from sensor_msgs.msg import CompressedImage, Image, LaserScan
+from sensor_msgs.msg import CompressedImage, Image, Imu, LaserScan
 from std_msgs.msg import String
 import tf2_ros
 import sys
@@ -274,6 +274,7 @@ class WebVizNode(NavRouteMixin, Node):
         self.pub_voice_sim = self.create_publisher(String, "/voice/sim_cmd", 10)
         self.nav2_cancel = self.create_client(CancelGoal, "/navigate_to_pose/_action/cancel_goal")
         self.pub_cmd_vel = self.create_publisher(Twist, "/cmd_vel", 10)
+        self.pub_imu = self.create_publisher(Imu, "/imu/data", 50)
         self.create_subscription(String, "/voice/state", self._on_voice, 10)
 
         # --- Dead-man Watchdog (300ms auto-stop for manual drive) & E-STOP Latch ---
@@ -301,6 +302,7 @@ class WebVizNode(NavRouteMixin, Node):
             "cycles": 0,
         }
         self.create_timer(0.05, self._servo_sweep_tick)
+        self.create_timer(0.02, self._publish_uart_imu_tick)
         self.create_timer(0.05, self._deadman_watchdog_tick)
         self.create_timer(0.10, self._nav_control_tick)
 
@@ -382,6 +384,29 @@ class WebVizNode(NavRouteMixin, Node):
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         self.create_timer(0.05, self._poll_tf)
         self.create_timer(2.0, self._broadcast_params)
+
+
+    def _publish_uart_imu_tick(self) -> None:
+        with self.uart_mon.lock:
+            c6 = dict(self.uart_mon.c63a)
+        if not c6.get("active") or (time.time() - float(c6.get("last_ts", 0.0))) > 1.0:
+            return
+        g = c6.get("gyro") or [0.0, 0.0, 0.0]
+        a = c6.get("acc") or [0.0, 0.0, 9.8]
+        msg = Imu()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = "imu_link"
+        msg.orientation_covariance[0] = -1.0
+        msg.angular_velocity.x = float(g[0])
+        msg.angular_velocity.y = float(g[1])
+        msg.angular_velocity.z = float(g[2])
+        msg.linear_acceleration.x = float(a[0])
+        msg.linear_acceleration.y = float(a[1])
+        msg.linear_acceleration.z = float(a[2])
+        try:
+            self.pub_imu.publish(msg)
+        except Exception:
+            pass
 
     def _broadcast_params(self):
         with self.lock:
@@ -514,23 +539,25 @@ class WebVizNode(NavRouteMixin, Node):
         with self.lock:
             if self._estop_latched and moving:
                 return self.uart_mon._locked_response(), HTTPStatus.LOCKED
-            if self._servo_sweep.get("active"):
-                self._stop_servo_sweep_locked("手动遥控接管：已停止舵机测试", send_zero=False)
             if moving:
                 if (data.get("epoch") != self._drive_epoch or type(seq) is not int
                         or seq < 0 or seq > 2**53 - 1 or seq <= self._drive_seq):
                     return {"ok": False, "code": "stale_drive", "error": "遥控序号已过期"}, HTTPStatus.CONFLICT
                 self._drive_seq = seq
+                if self._servo_sweep.get("active"):
+                    self._stop_servo_sweep_locked("手动遥控接管：已停止舵机测试", send_zero=False)
                 if self.nav_state["active"]:
                     self._cancel_nav_locked("手动遥控接管")
-                if not self._manual_drive_active and self._vox_health_cache.get("nav2"):
-                    self._manual_drive_active = True
+                self._manual_drive_active = True
+                if self._vox_health_cache.get("nav2"):
                     self.send_control({"mode": "MANUAL"})
                     self._cancel_nav2_async("手动遥控接管：正在尝试取消 Nav2 目标")
             else:
-                # Zero-speed stop frame is ALWAYS exempt from HTTP 409 seq rejection
-                if self.nav_state["active"]:
-                    self._cancel_nav_locked("手动停车")
+                # Zero-speed stop frame is ALWAYS exempt from HTTP 409 seq rejection.
+                # However, ignore passive browser blur/visibilitychange/focusin stopDrive() pings
+                # while autonomous navigation or servo sweep is running (use SPACE E-STOP, 停止导航, or WASD to stop).
+                if (self.nav_state["active"] or self._servo_sweep.get("active")) and not self._manual_drive_active:
+                    return {"ok": True, "ignored_passive_zero": True}, HTTPStatus.OK
                 self._manual_drive_active = False
                 self.uart_mon.periodic_stop()
             result = self.uart_mon.send_structured(
@@ -1591,8 +1618,8 @@ class WebVizNode(NavRouteMixin, Node):
         with self.lock:
             scan_fresh = (now - self.last_scan_ts) < 3.0
             pts = self.scan_points if scan_fresh else []
-            if len(pts) > 180:
-                step = max(1, len(pts) // 180)
+            if len(pts) > 260:
+                step = max(1, len(pts) // 260)
                 pts = pts[::step]
             return {
                 "pose": dict(self.pose),
@@ -1803,6 +1830,8 @@ class WebVizNode(NavRouteMixin, Node):
     def _ensure_localization_snapper(self):
         """If nav2_amcl is running, ensure scan_to_map_snap.py is running with max_range=8.5 & offset=-0.10."""
         try:
+            if subprocess.run(["pgrep", "-f", "[i]mu_scan_localizer.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                return
             r_amcl = subprocess.run(["pgrep", "-f", "/opt/ros/humble/lib/nav2_amcl/amcl"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if r_amcl.returncode != 0:
                 return
@@ -1811,7 +1840,7 @@ class WebVizNode(NavRouteMixin, Node):
                 return
             log_dir = Path("/home/nvidia/jetson_robot_ws/logs")
             log_dir.mkdir(parents=True, exist_ok=True)
-            cmd = "source /opt/ros/humble/setup.bash && exec python3 /home/nvidia/jetson_robot_ws/slam_mapping/scripts/scan_to_map_snap.py --min-range 0.26 --max-range 8.5 --laser-offset-x -0.10 --hz 4.0 --cooldown 0.5"
+            cmd = "source /opt/ros/humble/setup.bash && exec python3 /home/nvidia/jetson_robot_ws/slam_mapping/scripts/scan_to_map_snap.py --min-range 0.26 --max-range 3.8 --laser-offset-x -0.10 --hz 4.0 --search-xy 0.25 --search-deg 15.0 --min-score 0.78 --min-hit-pct 80.0 --min-gain 0.03 --min-shift 0.035 --min-dyaw-deg 2.0 --cooldown 0.4"
             log_f = open(log_dir / "scan_snap.log", "ab")
             subprocess.Popen(["bash", "-lc", cmd], stdout=log_f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True)
             print("[web_viz] Auto-started scan_to_map_snap.py for active AMCL", flush=True)
@@ -1884,9 +1913,9 @@ class WebVizNode(NavRouteMixin, Node):
                         "AS=$(timeout 6s ros2 lifecycle get /amcl 2>/dev/null || true); "
                         "echo $AS | grep -q 'inactive' && timeout 8s ros2 lifecycle set /amcl activate >/dev/null 2>&1 || true; "
                         "sleep 1; "
-                        "timeout 20s python3 /home/nvidia/jetson_robot_ws/slam_mapping/scripts/global_scan_match_init.py --min-range 0.26 --max-range 8.5 --laser-offset-x -0.10 >/home/nvidia/jetson_robot_ws/logs/global_init.log 2>&1 || true; "
-                        "pkill -f 'scan_to_map_snap.py' 2>/dev/null || true; "
-                        "nohup python3 /home/nvidia/jetson_robot_ws/slam_mapping/scripts/scan_to_map_snap.py --min-range 0.26 --max-range 8.5 --laser-offset-x -0.10 --hz 4.0 --cooldown 0.5 >/home/nvidia/jetson_robot_ws/logs/scan_snap.log 2>&1 </dev/null &"
+                        "timeout 20s python3 /home/nvidia/jetson_robot_ws/slam_mapping/scripts/global_scan_match_init.py --min-range 0.26 --max-range 3.8 --laser-offset-x -0.10 >/home/nvidia/jetson_robot_ws/logs/global_init.log 2>&1 || true; "
+                        "pkill -f '[s]can_to_map_snap.py' 2>/dev/null || true; "
+                        "nohup python3 /home/nvidia/jetson_robot_ws/slam_mapping/scripts/scan_to_map_snap.py --min-range 0.26 --max-range 3.8 --laser-offset-x -0.10 --hz 4.0 --search-xy 0.25 --search-deg 15.0 --min-score 0.78 --min-hit-pct 80.0 --min-gain 0.03 --min-shift 0.035 --min-dyaw-deg 2.0 --cooldown 0.4 >/home/nvidia/jetson_robot_ws/logs/scan_snap.log 2>&1 </dev/null &"
                     )
                     subprocess.run(["bash", "-lc", cmd], timeout=55)
                 except Exception as ex:
@@ -2062,7 +2091,7 @@ def make_handler(ros_node: WebVizNode):
                 try:
                     try:
                         self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
+                        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
                         self.connection.settimeout(4.0)
                     except Exception:
                         pass
@@ -2074,18 +2103,18 @@ def make_handler(ros_node: WebVizNode):
                     self.end_headers()
                     _tick_i = 0
                     while True:
-                        if _sock_outq(self.connection) > 1400:
+                        if _sock_outq(self.connection) > 16384:
                             time.sleep(0.03)
                             continue
                         fp = ros_node.get_fast_pose()
                         sc = fp.get("scan") or {}
                         pts = sc.get("points") or []
-                        step = max(1, math.ceil(len(pts) / 45))
+                        step = max(1, math.ceil(len(pts) / 180))
                         slim = {
                             "pose": fp.get("pose"),
                             "scan": {"fresh": sc.get("fresh", False), "points": [[round(p[0], 2), round(p[1], 2)] for p in pts[::step]]},
                         }
-                        # Send map metadata every 10th frame (or first frame) to keep SSE < 700B single-MTU
+                        # Send map metadata every 10th frame (or first frame)
                         if (_tick_i % 10) == 0:
                             slim["map"] = fp.get("map")
                         if (_tick_i % 2) == 0:
@@ -2097,7 +2126,7 @@ def make_handler(ros_node: WebVizNode):
 
                         _tick_i += 1
                         payload = json.dumps(slim, separators=(",", ":"), ensure_ascii=False)
-                        while len(payload.encode("utf-8")) >= 1190 and slim["scan"]["points"]:
+                        while len(payload.encode("utf-8")) >= 4500 and slim["scan"]["points"]:
                             slim["scan"]["points"] = slim["scan"]["points"][::2] if len(slim["scan"]["points"]) > 1 else []
                             payload = json.dumps(slim, separators=(",", ":"), ensure_ascii=False)
                         self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))

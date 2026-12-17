@@ -1,0 +1,144 @@
+# VoxGuard 2D Localization v5.0 Configuration
+# Central tunable configuration for scan_matcher_v5.py & imu_scan_localizer.py.
+# Verified hardware facts (2026-12-17):
+#   - base_link origin: vehicle geometric center (CHANGELOG.md #178)
+#   - LD06 mount: rear of vehicle, 10 cm behind base_link (x = -0.10 m, y = 0.0 m, yaw = 0.0 rad)
+#   - LD06 /scan: header.stamp = scan START time (scan_stamp_is_end: false), angle_increment < 0 (CW)
+#   - Bracket filter: /scan_raw -> /scan masks [-6.5, +3.3] deg within <= 0.25 m to NaN
+
+topics:
+  map_topic: "/map"
+  scan_topic: "/scan"
+  imu_topic: "/imu/data"
+  # Dedicated wheel-encoder odometry topic (nav_msgs/msg/Odometry, twist.twist.linear.x in m/s).
+  # NOTE: Do NOT point to "/odom" while legacy start_mapping.sh runs rf2o (CLaserOdometry2DNode),
+  # because rf2o publishes drifting laser odometry on "/odom", not real C63A wheel encoder speed!
+  wheel_odom_topic: "/wheel/odom"
+  cmd_vel_topic: "/cmd_vel"          # read-only subscription for optional slip detection
+  initialpose_topic: "/initialpose"
+  amcl_pose_topic: "/amcl_pose"
+  pose_2d_topic: "/voxguard/pose_2d"
+  diag_topic: "/voxguard/localizer_diag"
+
+# TF publishing mode:
+#   - "internal_odom_plus_map": (Default) publishes both odom->base_link (RK2 wheel+IMU odom)
+#     and map->odom = T_map_base * inv(T_odom_base) at 25 Hz because no external odom->base_link
+#     publisher is active in pure localization mode; preserves full map->odom->base_link chain.
+#   - "map_to_odom": publishes only map->odom (use once external C63A /odom TF node is active).
+#   - "map_to_base_link": legacy direct map->base_link compatibility mode.
+tf:
+  tf_mode: "internal_odom_plus_map"
+  tf_publish_hz: 25.0
+  diag_publish_hz: 15.0
+  map_frame: "map"
+  odom_frame: "odom"
+  base_frame: "base_link"
+
+# 1. Gyroscope Z-axis scale & stationary bias calibration
+imu:
+  gz_sign: 1.0
+  gyro_scale_z: 0.9815               # Calibrated from 90.0 deg / 91.7 deg measured turn
+  gyro_bias_init: 0.0
+  gyro_bias_alpha: 0.015             # Low-pass EMA factor when strictly stationary
+  stationary_v_thresh_mps: 0.01      # |v| < 0.01 m/s
+  stationary_w_thresh_radps: 0.03    # |omega_raw_z - bias_z| < 0.03 rad/s
+  stationary_hold_s: 0.50            # Must hold stationary > 0.5 s before updating bias_z
+  deadband_radps: 0.005              # Post-bias deadband for stationary jitter suppression
+  imu_timeout_s: 0.50
+
+# 2. Wheel encoder odometry + RK2 midpoint pre-integration + 100 ms scan deskew
+wheel_and_deskew:
+  wheel_scale: 1.0
+  wheel_timeout_s: 0.25              # Degrades gracefully to IMU-only (wheel_stale: true)
+  odom_buffer_duration_s: 0.65       # Ring buffer window (>= 0.5 s) for per-ray deskew
+  deskew_enabled: true
+  scan_stamp_is_end: false           # ros_scan_node.py stamps header.stamp at scan START
+  fallback_scan_time_s: 0.10         # Fallback if LaserScan.scan_time <= 0
+
+# 3. LiDAR lever-arm & angular extrinsic (base_link -> base_laser)
+extrinsics:
+  laser_offset_x: -0.10              # LD06 is 10 cm behind vehicle geometric center
+  laser_offset_y: 0.0
+  laser_yaw_offset_rad: 0.0
+  min_range_m: 0.26
+  max_range_m: 7.50
+
+# 4. Anisotropic MAP prior covariance, slip adaptation, GN/LM solver & degeneracy projection
+map_solver:
+  sigma_hit_coarse_m: 0.10
+  sigma_hit_m: 0.055                 # Truncated Gaussian width for fine GN/LM optimization
+  floor_val: 0.25                    # Truncated kernel floor: max(exp(-0.5*(d/sigma)^2), 0.25)
+  free_space_min_wall_dist_m: 0.08
+  prior_weight: 0.035                # Balances normalized [0.25..1.0] scan score vs Mahalanobis prior
+  # Anisotropic body-frame prediction std devs:
+  alpha_v: 0.035                     # ~3.5% longitudinal distance uncertainty
+  alpha_w: 0.025                     # Longitudinal coupling from angular rate
+  sigma_long_floor_m: 0.020          # Base longitudinal floor (when wheel odom is fresh)
+  sigma_long_stale_m: 0.140          # Relaxed longitudinal std when wheel odom is offline/stale
+  sigma_lat_base_m: 0.012            # Tight Ackermann non-holonomic lateral constraint
+  sigma_lat_turn_gain: 0.080         # Scales lateral std with |v * omega| during sharp turns
+  sigma_lat_stale_m: 0.055           # Lateral std when wheel odom is stale
+  sigma_yaw_imu_rad: 0.028           # ~1.6 deg tight IMU heading prior
+  sigma_yaw_no_imu_rad: 0.140        # ~8.0 deg fallback if IMU offline
+  # Slip detection thresholds:
+  slip_omega_thresh_radps: 1.15      # Sharp turn rate threshold (~66 deg/s)
+  slip_accel_thresh_mps2: 1.80       # Sudden wheel acceleration jump
+  slip_cmd_omega_err_radps: 0.55     # |omega_cal - omega_cmd| mismatch
+  slip_cov_scale: 2.5                # Inflate sigma_long & sigma_lat by 2.5x on slip
+  # Gauss-Newton / Levenberg-Marquardt fine solver:
+  gn_max_iters: 7
+  gn_damping_init: 1.0e-3
+  gn_step_tol_m: 5.0e-4
+  gn_step_tol_rad: 1.0e-3
+  gn_timeout_ms: 12.0
+  # Explicit degeneracy projection along flat walls:
+  degeneracy_inlier_factor: 1.67     # Use rays with d_i < 1.67 * sigma_hit_m for H_xy
+  degeneracy_lambda_ratio_thresh: 0.15
+
+# 5. Clutter filtering, sector quota & asymmetric penetration handling
+robust_filtering:
+  num_sectors: 16
+  max_pts_per_sector: 12             # Balances 3 intact walls vs long single wall / corridor
+  cluster_jump_thresh_m: 0.18        # Neighbor range jump threshold for isolated cluster check
+  min_cluster_size: 3                # Reject isolated < 3-point clusters (chair/person legs)
+  penetration_penalty_weight: 0.06   # Penalize rays penetrating confirmed occupied map walls
+  short_ray_penalty_weight: 0.0      # Rays stopping BEFORE map walls (new props) incur 0 penalty
+  # Optional manual ignore rectangles [[xmin, ymin, xmax, ymax], ...] in map frame (m)
+  # for known north-wall opening band; leave empty by default to rely on online mask + sector quota.
+  ignore_penetration_rects: []
+  online_penetration_conf_score: 0.72
+  online_penetration_ratio_thresh: 0.70
+  online_penetration_min_obs: 8
+  online_penetration_downweight: 0.15
+
+# 6. Anti-180-deg symmetry jump & 3-stage self-healing
+recovery:
+  # Stage 1: Normal tracking
+  stage1_xy_m: 0.18
+  stage1_xy_slip_m: 0.30
+  stage1_xy_step_m: 0.03
+  stage1_yaw_deg: 10.0
+  stage1_yaw_step_deg: 2.5
+  max_step_margin_m: 0.12            # Clamp single-frame step to |v_cal * dt| + 0.12 m
+  # Stage 2: Single-frame wide catch-up (heading still locked to +-15 deg!)
+  stage2_trigger_hit_rate: 0.52
+  stage2_xy_m: 0.55
+  stage2_xy_step_m: 0.055
+  stage2_yaw_deg: 15.0
+  stage2_yaw_step_deg: 3.0
+  # Stage 3: Lost-lock local rescue (4 consecutive poor scans -> +-1.2 m x +-25 deg, NO 360 flip!)
+  stage3_poor_streak: 4
+  stage3_xy_m: 1.20
+  stage3_xy_step_m: 0.08
+  stage3_yaw_deg: 25.0
+  stage3_yaw_step_deg: 5.0
+  # Bimodal peak margin & multi-frame jump voting:
+  distinct_peak_dist_m: 0.50
+  distinct_peak_yaw_deg: 45.0
+  min_abs_score: 0.68
+  peak_margin: 0.08
+  large_jump_dist_m: 0.40
+  large_jump_yaw_deg: 30.0
+  jump_vote_frames: 4                # Candidate large jump must win 4 consecutive frames
+  jump_match_tol_m: 0.25
+  jump_match_tol_deg: 18.0
