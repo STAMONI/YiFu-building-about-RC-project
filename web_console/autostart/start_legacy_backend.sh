@@ -32,4 +32,4 @@ set +u
 source /opt/ros/humble/setup.bash
 set -u
 export ROS_DOMAIN_ID=0 ROS_LOCALHOST_ONLY=0 PYTHONUNBUFFERED=1 VOXGUARD_EXPO_BACKEND=1
-exec /usr/bin/python3 /home/nvidia/VoxGuard/web_console/server.py --host 127.0.0.1 --port 18080
+exec /usr/bin/python3 /home/nvidia/VoxGuard/web_console/server.py --host 0.0.0.0 --port 18080
