@@ -1,0 +1,18 @@
+{
+  "map_id": "map_20261222_155110",
+  "cad_id": "default",
+  "dx": 0.03,
+  "dy": -2.86,
+  "yaw_deg": 116.8,
+  "scale": 1.0,
+  "ros_origin": [
+    3.616848,
+    -5.081378,
+    2.038545
+  ],
+  "score": 0.59917,
+  "overlap_ratio": 0.9861,
+  "median_residual_cm": 60.52,
+  "updated_at": "2026-12-22 16:08:25",
+  "confirmed_by_user": true
+}

@@ -139,7 +139,9 @@
           <button type="button" class="btn" id="nav-cancel">停止导航</button>
           <button type="button" class="btn" id="nav-relocalize">360° 扫描重定位</button>
           <button type="button" class="btn" id="nav-pick-pose" aria-pressed="false" title="若长方形房间对称导致车头反了180°，点此在地图点一下车的大致位置即可秒吸准">📌 点图校准车位</button>
+          <button type="button" class="btn" id="btn-open-nav-tune" style="border-color:#0f766e;color:#0f766e;font-weight:700;" onclick="openNavTuneModal()">🎛️ 保护 &amp; PID 调参</button>
           <span id="nav-message" role="status">等待地图和定位</span>
+          <span id="nav-stop-diag-pill" class="badge" style="display:none;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:11px;cursor:pointer;" onclick="openNavTuneModal()" title="点击展开调参诊断窗口"></span>
         </div>
         <div class="nav-row">
           <strong>展示路线</strong>
@@ -174,7 +176,11 @@
         </div>
         <div style="display:flex;gap:6px;">
           <button id="btn-ekf-slam" class="btn primary" style="padding:4px 10px;font-size:12px;" onclick="oneClickEkfSlam()">一键开启 EKF 融合扫描建图</button>
+          <button id="btn-finish-cad-fit" class="btn primary" style="padding:4px 10px;font-size:12px;background:#0f766e;border-color:#0f766e;" onclick="finishMappingAndFitCad()">🏁 结束建图并拟合 CAD</button>
           <button class="btn" style="padding:4px 10px;font-size:12px;border-color:#16a34a;color:#15803d;" onclick="saveCurrentMap()">保存当前地图</button>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:#334155;cursor:pointer;user-select:none;">
+            <input id="chk-auto-cad-fit" type="checkbox" checked /> 保存后自动进入 CAD 拟合
+          </label>
           <button class="btn" style="padding:4px 10px;font-size:12px;border-color:#2563eb;color:#1d4ed8;" onclick="toggleMapLibrary()">查看 / 导入地图</button>
           <button id="btn-reset-map" class="btn" style="padding:4px 10px;font-size:12px;border-color:#d97706;color:#b45309;font-weight:600;" onclick="restartMapping()">🔄 重新建图</button>
           <button id="btn-stop-slam" class="btn" style="padding:4px 10px;font-size:12px;" onclick="stopSlamWithFeedback()">停止建图</button>
@@ -701,5 +707,100 @@ async function restartMapping() {
   }
 }
 </script>
+
+<!-- Nav Protection & PID Live Tuning Modal -->
+<div id="nav-tune-modal" onclick="if(event.target===this)closeNavTuneModal()" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,0.52);z-index:10050;align-items:center;justify-content:center;padding:16px;">
+  <div style="background:#fff;border-radius:12px;width:min(860px,96vw);max-height:92vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 18px 48px rgba(15,23,42,0.28);font-family:system-ui,-apple-system,sans-serif;">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 16px;background:#0f172a;color:#f8fafc;">
+      <b style="font-size:14.5px;">🎛️ 寻迹保护机制 &amp; PID 在线调参窗口（热生效，不断串口）</b>
+      <button type="button" class="btn" style="padding:3px 10px;font-size:12px;" onclick="closeNavTuneModal()">关闭</button>
+    </div>
+
+    <div style="padding:12px 16px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;font-size:12px;color:#0f172a;">
+      <!-- 1. 实时停车原因诊断条 -->
+      <div id="tune-diag-banner" style="padding:8px 10px;border-radius:8px;background:#e0f2fe;color:#075985;border:1px solid #7dd3fc;line-height:1.45;">
+        当前状态：读取中...
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px;text-align:center;">
+        <div><div style="color:#64748b;font-size:11px;">状态</div><b class="mono" id="tune-live-state">--</b></div>
+        <div><div style="color:#64748b;font-size:11px;">偏线 CTE</div><b class="mono" id="tune-live-cte">--</b></div>
+        <div><div style="color:#64748b;font-size:11px;">航向误差</div><b class="mono" id="tune-live-alpha">--</b></div>
+        <div><div style="color:#64748b;font-size:11px;">输出 vx / steer</div><b class="mono" id="tune-live-out">--</b></div>
+        <div><div style="color:#64748b;font-size:11px;">前向最近障碍</div><b class="mono" id="tune-live-front">--</b></div>
+      </div>
+      <details>
+        <summary style="cursor:pointer;font-weight:600;color:#475569;">最近 5 条停车/暂停事件记录</summary>
+        <div id="tune-stop-history" class="mono" style="margin-top:6px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 8px;font-size:11.5px;line-height:1.5;color:#334155;">暂无记录</div>
+      </details>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+        <!-- 2. 保护机制参数区 -->
+        <div style="border:1px solid #cbd5e1;border-radius:8px;padding:10px;background:#f8fafc;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <b style="font-size:13px;">🛡️ 保护机制参数</b>
+            <span style="font-size:10.5px;color:#b45309;background:#fef3c7;padding:2px 6px;border-radius:4px;">🔒 急停/看门狗/定位超时不可关闭</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:7px;">
+            <label style="display:flex;align-items:center;justify-content:space-between;font-weight:600;">
+              <span><input type="checkbox" id="t-obs_enabled" /> 启用前向雷达避障</span>
+              <span style="font-weight:400;color:#64748b;font-size:11px;">滤除单飞点，防误停</span>
+            </label>
+            <div class="tune-row" data-key="stop_dist_m" data-min="0.15" data-max="1.50" data-step="0.01" data-label="避障停车距离 (m)" data-hint="小于此距离触发避障"></div>
+            <div class="tune-row" data-key="obs_min_range_m" data-min="0.00" data-max="0.25" data-step="0.01" data-label="车身盲区过滤 (m)" data-hint="滤除贴近车头/支架自反光"></div>
+            <div class="tune-row" data-key="obs_half_angle_deg" data-min="15" data-max="50" data-step="1" data-label="前向扇区半角 (°)" data-hint="仅检测车头 ±此角度内"></div>
+            <div class="tune-row" data-key="obs_min_points" data-min="1" data-max="10" data-step="1" data-label="最小命中点数" data-hint="建议 ≥3 过滤偶发单飞点"></div>
+            <div class="tune-row" data-key="obs_debounce_frames" data-min="1" data-max="8" data-step="1" data-label="连续触发帧数" data-hint="10Hz 下 3 帧 = 0.3s"></div>
+            <label style="display:flex;align-items:center;justify-content:space-between;font-weight:600;">
+              <span><input type="checkbox" id="t-obs_auto_resume" /> 避障暂停+清空自动恢复</span>
+              <span style="font-weight:400;color:#64748b;font-size:11px;">默认关；+10cm 迟滞3帧恢复</span>
+            </label>
+            <div class="tune-row" data-key="obs_pause_timeout_s" data-min="2.0" data-max="30.0" data-step="0.5" data-label="暂停转永久停超时 (s)" data-hint="持续阻塞超时后彻底停机"></div>
+            <div class="tune-row" data-key="scan_timeout_s" data-min="0.5" data-max="3.0" data-step="0.1" data-label="雷达断流超时 (s)" data-hint="超过此时长无 /scan 即停"></div>
+            <hr style="border:none;border-top:1px solid #e2e8f0;margin:2px 0;" />
+            <label style="display:flex;align-items:center;justify-content:space-between;font-weight:600;">
+              <span><input type="checkbox" id="t-behind_enabled" /> 启用目标在后方保护</span>
+              <span style="font-weight:400;color:#64748b;font-size:11px;">防止大角度掉头乱冲</span>
+            </label>
+            <div class="tune-row" data-key="behind_deg" data-min="110" data-max="170" data-step="5" data-label="后方判定角度 (°)" data-hint="航向偏差超此角触发"></div>
+            <div class="tune-row" data-key="behind_frames" data-min="2" data-max="10" data-step="1" data-label="后方保护消抖帧数" data-hint="连续帧数达标才停"></div>
+            <div class="tune-row" data-key="pose_timeout_s" data-min="0.8" data-max="5.0" data-step="0.1" data-label="定位超时阈值 (s) [必开]" data-hint="TF 位姿断流超时即停"></div>
+          </div>
+        </div>
+
+        <!-- 3. 寻迹 PID 与速度区 -->
+        <div style="border:1px solid #cbd5e1;border-radius:8px;padding:10px;background:#f8fafc;">
+          <b style="font-size:13px;display:block;margin-bottom:8px;">🎯 寻迹 PID 与速度参数</b>
+          <div style="display:flex;flex-direction:column;gap:7px;">
+            <div class="tune-row" data-key="kp" data-min="0.2" data-max="3.0" data-step="0.05" data-label="转向比例 Kp" data-hint="调大响应更快，过大易左右画龙"></div>
+            <div class="tune-row" data-key="ki" data-min="0.0" data-max="1.0" data-step="0.01" data-label="直线积分 Ki" data-hint="消除直道稳态偏线，过大易过冲"></div>
+            <div class="tune-row" data-key="kd" data-min="0.0" data-max="1.0" data-step="0.01" data-label="转向微分 Kd" data-hint="抑制摆动震荡，过大舵机会抖"></div>
+            <div class="tune-row" data-key="lookahead_m" data-min="0.24" data-max="1.00" data-step="0.02" data-label="前瞻距离 lookahead (m)" data-hint="调大更顺滑，过大会切内弯"></div>
+            <div class="tune-row" data-key="max_vx" data-min="150" data-max="300" data-step="10" data-label="基础最大速度 max_vx" data-hint="电机死区下限 150，建议先低速"></div>
+            <div class="tune-row" data-key="max_steer" data-min="150" data-max="1500" data-step="25" data-label="最大打角幅值 max_steer" data-hint="限制舵机最大左右转角"></div>
+            <div class="tune-row" data-key="corner_slow_20" data-min="0.50" data-max="1.00" data-step="0.05" data-label="中弯减速比 (≥20°)" data-hint="入弯前预降速比例"></div>
+            <div class="tune-row" data-key="corner_slow_35" data-min="0.35" data-max="1.00" data-step="0.05" data-label="急弯减速比 (≥35°)" data-hint="急弯预降速比例"></div>
+            <details style="margin-top:4px;border-top:1px solid #e2e8f0;padding-top:6px;">
+              <summary style="cursor:pointer;font-weight:600;color:#475569;">高级：舵机中位偏置微调（消除跑偏）</summary>
+              <div style="margin-top:6px;">
+                <div class="tune-row" data-key="steer_center_cmd" data-min="-650" data-max="-150" data-step="10" data-label="舵机回中偏置 steer_center_cmd" data-hint="默认 -400，微调修正直行跑偏"></div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <div id="tune-feedback" style="font-size:12px;color:#0f766e;min-height:18px;"></div>
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;">
+      <button type="button" class="btn" style="color:#b91c1c;border-color:#fca5a5;" onclick="resetNavTuneDefault()">↩️ 一键恢复出厂默认</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn" style="border-color:#0284c7;color:#0369a1;font-weight:700;" onclick="applyNavTuneHot()">⚡ 实时应用（热生效）</button>
+        <button type="button" class="btn primary" style="background:#0f766e;border-color:#0f766e;" onclick="saveNavTuneDefault()">💾 保存为默认配置</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 </body>
 </html>

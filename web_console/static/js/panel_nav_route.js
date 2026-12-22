@@ -226,3 +226,205 @@ if (navElem('route-stop')) {
     if (typeof showToast === 'function') showToast('已停止循环巡航并停车', 'warn');
   };
 }
+
+/* === Protection & PID Live Tuning Modal === */
+(function initNavTuneModal() {
+  let rowsBuilt = false;
+
+  function buildTuneRows() {
+    if (rowsBuilt) return;
+    rowsBuilt = true;
+    document.querySelectorAll('#nav-tune-modal .tune-row').forEach((el) => {
+      const k = el.dataset.key;
+      const min = el.dataset.min;
+      const max = el.dataset.max;
+      const step = el.dataset.step;
+      const label = el.dataset.label || k;
+      const hint = el.dataset.hint || '';
+      el.innerHTML =
+        `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">`
+        + `<span style="font-weight:600;">${label}</span>`
+        + `<span style="color:#64748b;font-size:10.5px;">${hint}</span>`
+        + `</div>`
+        + `<div style="display:flex;align-items:center;gap:6px;margin-top:2px;">`
+        + `<input id="tr-${k}" type="range" min="${min}" max="${max}" step="${step}" style="flex:1;" />`
+        + `<input id="tn-${k}" type="number" min="${min}" max="${max}" step="${step}" style="width:72px;padding:2px 4px;border:1px solid #cbd5e1;border-radius:5px;font-family:monospace;font-size:11.5px;" />`
+        + `</div>`;
+      const rEl = document.getElementById('tr-' + k);
+      const nEl = document.getElementById('tn-' + k);
+      rEl.addEventListener('input', () => { nEl.value = rEl.value; });
+      nEl.addEventListener('input', () => { rEl.value = nEl.value; });
+    });
+  }
+
+  function fillTuneForm(cfg) {
+    if (!cfg) return;
+    buildTuneRows();
+    ['obs_enabled', 'obs_auto_resume', 'behind_enabled'].forEach((bk) => {
+      const cb = document.getElementById('t-' + bk);
+      if (cb && cfg[bk] !== undefined) cb.checked = !!cfg[bk];
+    });
+    document.querySelectorAll('#nav-tune-modal .tune-row').forEach((el) => {
+      const k = el.dataset.key;
+      if (cfg[k] === undefined || cfg[k] === null) return;
+      const rEl = document.getElementById('tr-' + k);
+      const nEl = document.getElementById('tn-' + k);
+      if (rEl) rEl.value = cfg[k];
+      if (nEl) nEl.value = cfg[k];
+    });
+  }
+
+  function collectTuneForm() {
+    const out = {};
+    ['obs_enabled', 'obs_auto_resume', 'behind_enabled'].forEach((bk) => {
+      const cb = document.getElementById('t-' + bk);
+      if (cb) out[bk] = !!cb.checked;
+    });
+    document.querySelectorAll('#nav-tune-modal .tune-row').forEach((el) => {
+      const k = el.dataset.key;
+      const nEl = document.getElementById('tn-' + k);
+      if (nEl && nEl.value !== '') out[k] = Number(nEl.value);
+    });
+    return out;
+  }
+
+  function updateTuneLiveDiag(nav) {
+    if (!nav) return;
+    const pill = document.getElementById('nav-stop-diag-pill');
+    if (pill) {
+      if (nav.stop_reason && nav.state && nav.state !== 'NAVIGATING' && nav.state !== 'IDLE' && nav.state !== 'ARRIVED') {
+        pill.style.display = 'inline-block';
+        pill.textContent = `⚠ ${nav.state}: ${nav.stop_reason}`;
+      } else if (nav.stop_reason) {
+        pill.style.display = 'inline-block';
+        pill.textContent = `上次停机: ${nav.stop_reason}`;
+      } else {
+        pill.style.display = 'none';
+      }
+    }
+    const modal = document.getElementById('nav-tune-modal');
+    if (!modal || modal.style.display === 'none') return;
+    const banner = document.getElementById('tune-diag-banner');
+    if (banner) {
+      const isStop = ['OBSTACLE_STOP', 'BEHIND_STOP', 'STOPPED', 'UART_ERROR', 'OBSTACLE_PAUSE'].includes(nav.state);
+      banner.style.background = isStop ? '#fef3c7' : (nav.active ? '#dcfce7' : '#e0f2fe');
+      banner.style.color = isStop ? '#92400e' : (nav.active ? '#166534' : '#075985');
+      banner.style.borderColor = isStop ? '#fcd34d' : (nav.active ? '#86efac' : '#7dd3fc');
+      banner.textContent = `当前状态 [${nav.state || 'IDLE'}]：${nav.msg || '待机'}`
+        + (nav.stop_reason ? ` ｜ 最近停车原因：${nav.stop_reason}` : '');
+    }
+    const setTxt = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
+    setTxt('tune-live-state', nav.state || 'IDLE');
+    setTxt('tune-live-cte', nav.cte_cm != null ? `${Number(nav.cte_cm).toFixed(1)} cm` : '--');
+    setTxt('tune-live-alpha', nav.alpha_deg != null ? `${Number(nav.alpha_deg).toFixed(1)}°` : '--');
+    setTxt('tune-live-out', `${nav.vx ?? 0} / ${nav.steer ?? 0}`);
+    setTxt('tune-live-front', nav.front_min_m != null ? `${Number(nav.front_min_m).toFixed(2)} m` : '无障碍');
+    const histEl = document.getElementById('tune-stop-history');
+    if (histEl) {
+      const h = nav.stop_history || [];
+      histEl.innerHTML = h.length
+        ? h.map((x) => `[${x.ts}] <b>${x.state}</b>: ${x.reason}`).join('<br/>')
+        : '暂无停车/暂停记录';
+    }
+  }
+
+  window.openNavTuneModal = async function openNavTuneModal() {
+    buildTuneRows();
+    const modal = document.getElementById('nav-tune-modal');
+    if (modal) modal.style.display = 'flex';
+    const fb = document.getElementById('tune-feedback');
+    if (fb) fb.textContent = '正在读取当前参数...';
+    try {
+      const [cfgRes, stRes] = await Promise.all([
+        fetch('/api/nav/config?t=' + Date.now()),
+        fetch('/api/nav/status?t=' + Date.now()),
+      ]);
+      const cfgD = await cfgRes.json();
+      const stD = await stRes.json();
+      if (cfgD.ok && cfgD.cfg) fillTuneForm(cfgD.cfg);
+      if (stD) updateTuneLiveDiag(stD);
+      if (fb) fb.textContent = '';
+    } catch (e) {
+      if (fb) fb.textContent = '读取参数失败：' + e;
+    }
+  };
+
+  window.closeNavTuneModal = function closeNavTuneModal() {
+    const modal = document.getElementById('nav-tune-modal');
+    if (modal) modal.style.display = 'none';
+  };
+
+  window.applyNavTuneHot = async function applyNavTuneHot() {
+    const fb = document.getElementById('tune-feedback');
+    try {
+      const res = await fetch('/api/nav/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(collectTuneForm()),
+      });
+      const d = await res.json();
+      if (d.ok) {
+        fillTuneForm(d.cfg);
+        if (fb) fb.textContent = '⚡ 已热生效（未重启服务、未断开串口，导航保持当前状态）';
+      } else {
+        if (fb) fb.textContent = '❌ 应用失败：' + (d.error || '未知错误');
+      }
+    } catch (e) {
+      if (fb) fb.textContent = '❌ 请求异常：' + e;
+    }
+  };
+
+  window.saveNavTuneDefault = async function saveNavTuneDefault() {
+    const fb = document.getElementById('tune-feedback');
+    try {
+      const res = await fetch('/api/nav/config/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(collectTuneForm()),
+      });
+      const d = await res.json();
+      if (d.ok) {
+        fillTuneForm(d.cfg);
+        if (fb) fb.textContent = `💾 已保存为默认配置：${d.path}（下次重启自动加载且保持待机不自动起步）`;
+      } else {
+        if (fb) fb.textContent = '❌ 保存失败：' + (d.error || '未知错误');
+      }
+    } catch (e) {
+      if (fb) fb.textContent = '❌ 请求异常：' + e;
+    }
+  };
+
+  window.resetNavTuneDefault = async function resetNavTuneDefault() {
+    if (!confirm('确认恢复全部保护参数与寻迹 PID 为出厂默认并写入配置文件吗？')) return;
+    const fb = document.getElementById('tune-feedback');
+    try {
+      const res = await fetch('/api/nav/config/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ save_disk: true }),
+      });
+      const d = await res.json();
+      if (d.ok) {
+        fillTuneForm(d.cfg);
+        if (fb) fb.textContent = '↩️ 已恢复出厂默认配置并同步落盘';
+      } else {
+        if (fb) fb.textContent = '❌ 重置失败：' + (d.error || '未知错误');
+      }
+    } catch (e) {
+      if (fb) fb.textContent = '❌ 请求异常：' + e;
+    }
+  };
+
+  // Periodically refresh live telemetry inside the modal & header pill
+  setInterval(() => {
+    const nav = (window.latest && window.latest.nav) || window._lastNavSlim || null;
+    if (nav) {
+      updateTuneLiveDiag(nav);
+    } else {
+      const modal = document.getElementById('nav-tune-modal');
+      if (modal && modal.style.display !== 'none') {
+        fetch('/api/nav/status?t=' + Date.now()).then((r) => r.json()).then(updateTuneLiveDiag).catch(() => {});
+      }
+    }
+  }, 500);
+})();

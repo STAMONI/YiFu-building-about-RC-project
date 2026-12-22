@@ -48,6 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROBOT_WS_DIR / "voice_ai"))
 sys.path.insert(0, str(ROBOT_WS_DIR / "chassis_ctrl"))
 from module_manager import ModuleManager
+import cad_aligner
 from nav_route_mixin import NavRouteMixin
 from steering_calibration import CENTER_CMD, calibrated_steer
 from uart_monitor import UartLiveMonitor
@@ -200,6 +201,7 @@ class WebVizNode(NavRouteMixin, Node):
         self.keepout_meta: dict = {"available": False, "width": 0, "height": 0, "resolution": 0.02, "origin_x": 0.0, "origin_y": 0.0, "origin_yaw": 0.0, "version": 0}
         self.lane_vis_png: bytes | None = None
         self.lane_vis_meta: dict = {"available": False, "width": 0, "height": 0, "resolution": 0.02, "origin_x": 0.0, "origin_y": 0.0, "origin_yaw": 0.0, "version": 0}
+        self._active_cad_origin: list | None = None
         self.map_raw = None
         self.map_meta: dict = {
             "available": False, "width": 0, "height": 0,
@@ -692,12 +694,17 @@ class WebVizNode(NavRouteMixin, Node):
         oyaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         with self.lock:
             prev = self.keepout_meta if kind == "keepout" else self.lane_vis_meta
+            ox_eff = float(msg.info.origin.position.x)
+            oy_eff = float(msg.info.origin.position.y)
+            oyaw_eff = float(oyaw)
+            if self._active_cad_origin and len(self._active_cad_origin) >= 3:
+                ox_eff, oy_eff, oyaw_eff = float(self._active_cad_origin[0]), float(self._active_cad_origin[1]), float(self._active_cad_origin[2])
             new_meta = {
                 "available": True, "width": w, "height": h,
                 "resolution": float(msg.info.resolution),
-                "origin_x": float(msg.info.origin.position.x),
-                "origin_y": float(msg.info.origin.position.y),
-                "origin_yaw": float(oyaw),
+                "origin_x": ox_eff,
+                "origin_y": oy_eff,
+                "origin_yaw": oyaw_eff,
                 "version": prev.get("version", 0) + 1,
             }
             if kind == "keepout":
@@ -1691,10 +1698,10 @@ class WebVizNode(NavRouteMixin, Node):
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    def save_map(self, name: str = "") -> dict:
+    def save_map(self, name: str = "", stop_slam: bool = False) -> dict:
         with self.lock:
             if self.map_raw is None or not self.map_meta.get("available"):
-                return {"ok": False, "error": "当前还没有可用的地图数据，请先开启建图等待出图"}
+                return {"ok": False, "saved": False, "slam_stopped": False, "error": "当前还没有可用的地图数据，请先开启建图等待出图"}
             grid = self.map_raw.copy()
             meta = dict(self.map_meta)
         occupied_cells = int(np.count_nonzero(grid >= 65))
@@ -1703,6 +1710,8 @@ class WebVizNode(NavRouteMixin, Node):
         if occupied_cells < 20 or free_cells < 50:
             return {
                 "ok": False,
+                "saved": False,
+                "slam_stopped": False,
                 "error": f"地图有效栅格过少（占据 {occupied_cells} / 空闲 {free_cells}），请等待雷达稳定出图后再保存",
                 "occupied_cells": occupied_cells,
                 "free_cells": free_cells,
@@ -1718,7 +1727,7 @@ class WebVizNode(NavRouteMixin, Node):
         pgm[(grid >= 0) & (grid < 25)] = 254
         pgm[grid >= 65] = 0
         if not cv2.imwrite(str(pgm_path), np.flipud(pgm)):
-            return {"ok": False, "error": "地图图像写入失败"}
+            return {"ok": False, "saved": False, "slam_stopped": False, "error": "地图图像写入失败"}
         res_m = float(meta["resolution"])
         width_m = round(float(meta["width"]) * res_m, 2)
         height_m = round(float(meta["height"]) * res_m, 2)
@@ -1732,8 +1741,19 @@ class WebVizNode(NavRouteMixin, Node):
             f"free_thresh: 0.25\n"
         )
         yaml_path.write_text(yaml_txt, encoding="utf-8")
+        if not (pgm_path.is_file() and pgm_path.stat().st_size > 0 and yaml_path.is_file()):
+            return {"ok": False, "saved": False, "slam_stopped": False, "error": "地图落盘校验失败"}
+        slam_stopped = False
+        if stop_slam:
+            try:
+                self.mod_mgr.stop_module("slam")
+                slam_stopped = True
+            except Exception:
+                slam_stopped = False
         return {
             "ok": True,
+            "saved": True,
+            "map_id": tag,
             "name": tag,
             "pgm": str(pgm_path),
             "yaml": str(yaml_path),
@@ -1745,6 +1765,9 @@ class WebVizNode(NavRouteMixin, Node):
             "occupied_cells": occupied_cells,
             "free_cells": free_cells,
             "unknown_cells": unknown_cells,
+            "default_cad_available": cad_aligner.is_default_cad_available(),
+            "fit_url": f"/cad_fit?map={tag}&autofit=1",
+            "slam_stopped": slam_stopped,
         }
 
 
@@ -1896,6 +1919,78 @@ class WebVizNode(NavRouteMixin, Node):
         except Exception as e:
             print(f"[web_viz] _ensure_keepout_overlay warn: {e}", flush=True)
 
+    def _preload_slam_map_to_ui(self, clean: str, mdir: Path) -> None:
+        ok_m, info, _ = cad_aligner.resolve_slam_map(clean, mdir)
+        if not ok_m:
+            return
+        im = info["image"]
+        h, w = im.shape
+        # Convert PGM (254=free, 0=occ, 205=unknown) to OccupancyGrid-style int8 for server.py
+        grid = np.full((h, w), -1, dtype=np.int8)
+        grid[im > 220] = 0
+        grid[im < 100] = 100
+        grid = np.flipud(grid)
+        ok_png, png_bytes, _ = cad_aligner.render_slam_map_png(clean, mdir)
+        with self.lock:
+            self.map_raw = grid
+            if ok_png:
+                self.map_png = png_bytes
+            self.map_meta = {
+                "available": True,
+                "width": w,
+                "height": h,
+                "resolution": float(info["resolution"]),
+                "origin_x": float(info["origin"][0]),
+                "origin_y": float(info["origin"][1]),
+                "origin_yaw": float(info["origin"][2]) if len(info["origin"]) > 2 else 0.0,
+                "version": self.map_meta.get("version", 0) + 1,
+            }
+
+    def _apply_map_cad_alignment(self, clean: str) -> dict:
+        al_res = cad_aligner.get_alignment(clean)
+        cid = "default"
+        origin_override = None
+        if al_res.get("ok") and al_res.get("exists") and isinstance(al_res.get("alignment"), dict):
+            al = al_res["alignment"]
+            cid = str(al.get("cad_id") or "default")
+            ro = al.get("ros_origin")
+            if isinstance(ro, list) and len(ro) >= 3:
+                origin_override = [float(ro[0]), float(ro[1]), float(ro[2])]
+        cad_meta = cad_aligner.load_cad_meta(cid)
+        if not cad_meta.get("ok"):
+            self._active_cad_origin = None
+            return {"applied": False, "reason": cad_meta.get("error", "default_cad_unavailable")}
+        eff_origin = origin_override if origin_override is not None else cad_meta["origin"]
+        self._active_cad_origin = list(eff_origin) if origin_override is not None else None
+        ok_k, png_k, _ = cad_aligner.render_cad_overlay_png(cid, layer="keepout")
+        ok_m, png_m, _ = cad_aligner.render_cad_overlay_png(cid, layer="markings")
+        with self.lock:
+            if ok_k:
+                self.keepout_png = png_k
+                self.keepout_meta = {
+                    "available": True,
+                    "width": int(cad_meta["width"]),
+                    "height": int(cad_meta["height"]),
+                    "resolution": float(cad_meta["resolution"]),
+                    "origin_x": float(eff_origin[0]),
+                    "origin_y": float(eff_origin[1]),
+                    "origin_yaw": float(eff_origin[2]),
+                    "version": self.keepout_meta.get("version", 0) + 1,
+                }
+            if ok_m:
+                self.lane_vis_png = png_m
+                self.lane_vis_meta = {
+                    "available": True,
+                    "width": int(cad_meta["width"]),
+                    "height": int(cad_meta["height"]),
+                    "resolution": float(cad_meta["resolution"]),
+                    "origin_x": float(eff_origin[0]),
+                    "origin_y": float(eff_origin[1]),
+                    "origin_yaw": float(eff_origin[2]),
+                    "version": self.lane_vis_meta.get("version", 0) + 1,
+                }
+        return {"applied": bool(origin_override is not None), "cad_id": cid, "ros_origin": eff_origin}
+
     def load_map(self, name: str) -> dict:
         clean = self._safe_map_name(name)
         if not clean:
@@ -1905,7 +2000,33 @@ class WebVizNode(NavRouteMixin, Node):
         if not yp.is_file():
             return {"ok": False, "error": f"找不到地图文件: {yp}"}
         try:
-            # Stop existing SLAM/mapping/localization cleanly
+            # Immediately preload SLAM map & per-map CAD alignment into UI state
+            self.active_map = clean
+            self._preload_slam_map_to_ui(clean, mdir)
+            cad_info = self._apply_map_cad_alignment(clean)
+
+            backend = os.environ.get("LOCALIZER_BACKEND", "v5").strip().lower()
+            if backend != "legacy_amcl":
+                loc_script = Path(__file__).resolve().parent.parent / "scripts" / "start_stable_localization.sh"
+                loc_log = Path(__file__).resolve().parent.parent / "logs" / "localization_v5_launch.log"
+                loc_log.parent.mkdir(parents=True, exist_ok=True)
+                with open(loc_log, "wb") as lf:
+                    subprocess.Popen(
+                        [str(loc_script), str(yp)],
+                        stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                        start_new_session=True, close_fds=True,
+                    )
+                self.mod_mgr.slam_mode = "localization"
+                return {
+                    "ok": True,
+                    "name": clean,
+                    "yaml": str(yp),
+                    "mode": "localization",
+                    "backend": "v5",
+                    "cad_alignment": cad_info,
+                }
+
+            # Legacy AMCL fallback (LOCALIZER_BACKEND=legacy_amcl)
             self.mod_mgr.stop_module("slam")
             subprocess.run(
                 ["pkill", "-f", "--", "fusion_slam.launch.py|sensors_and_tf.launch.py|ros_scan_node.py|scan_bracket_filter_node.py|scan_adapter.py|ekf_node|c63a_imu_node.py|rf2o_laser_odometry|async_slam_toolbox_node|__node:=map_server|__node:=amcl|lifecycle_manager_localization|start_mapping.sh|scan_to_map_snap.py"],
@@ -1919,7 +2040,6 @@ class WebVizNode(NavRouteMixin, Node):
                 stdout=log_f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 start_new_session=True, close_fds=True,
             )
-            self.active_map = clean
             threading.Thread(target=self._ensure_keepout_overlay, daemon=True).start()
             # Ensure map_server & amcl are active (auto-recover Humble amcl startup SIGSEGV), then global-match + start snapper
             def _kick_amcl():
@@ -2234,6 +2354,68 @@ def make_handler(ros_node: WebVizNode):
             elif path == "/api/voice/rules":
                 rules = json.loads(VOICE_RULES_FILE.read_text(encoding="utf-8")) if VOICE_RULES_FILE.is_file() else []
                 self._send_json({"ok": True, "rules": rules})
+            elif path == "/cad_fit":
+                fit_html = STATIC_DIR / "cad_fit.html"
+                if not fit_html.is_file():
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self.end_headers()
+                    return
+                body_bytes = fit_html.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body_bytes)))
+                self.end_headers()
+                self.wfile.write(body_bytes)
+            elif path == "/api/map/cad/default":
+                qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                cid = (qs.get("cad_id") or ["default"])[0]
+                meta = cad_aligner.load_cad_meta(cid)
+                meta["available_cads"] = cad_aligner.list_available_cads()
+                self._send_json(meta)
+            elif path == "/api/map/cad/image":
+                qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                cid = (qs.get("cad_id") or ["default"])[0]
+                layer = (qs.get("layer") or ["keepout"])[0]
+                ok_img, png, err_img = cad_aligner.render_cad_overlay_png(cid, layer=layer)
+                if not ok_img:
+                    self._send_json({"ok": False, "error": err_img}, HTTPStatus.NOT_FOUND)
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(png)))
+                self.end_headers()
+                self.wfile.write(png)
+            elif path == "/api/map/slam/meta":
+                qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                mid = (qs.get("map_id") or qs.get("map") or [""])[0]
+                ok_m, info, err_m = cad_aligner.resolve_slam_map(mid, ros_node._maps_dir())
+                if not ok_m:
+                    self._send_json({"ok": False, "error": err_m}, HTTPStatus.BAD_REQUEST)
+                    return
+                info_out = {k: v for k, v in info.items() if k != "image"}
+                info_out["ok"] = True
+                info_out["image_url"] = f"/api/map/slam/image?map_id={info['map_id']}"
+                self._send_json(info_out)
+            elif path == "/api/map/slam/image":
+                qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                mid = (qs.get("map_id") or qs.get("map") or [""])[0]
+                ok_img, png, err_img = cad_aligner.render_slam_map_png(mid, ros_node._maps_dir())
+                if not ok_img:
+                    self._send_json({"ok": False, "error": err_img}, HTTPStatus.NOT_FOUND)
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(png)))
+                self.end_headers()
+                self.wfile.write(png)
+            elif path == "/api/map/cad/alignment":
+                qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                mid = (qs.get("map_id") or qs.get("map") or [""])[0]
+                res = cad_aligner.get_alignment(mid)
+                self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
             elif path == "/api/maps":
                 self._send_json(ros_node.list_maps())
             elif path == "/api/maps/preview":
@@ -2358,6 +2540,10 @@ def make_handler(ros_node: WebVizNode):
                 return
             if path == "/api/nav/config":
                 self._send_json(ros_node.update_nav_config(body))
+            elif path == "/api/nav/config/save":
+                self._send_json(ros_node.save_nav_config(body))
+            elif path == "/api/nav/config/reset":
+                self._send_json(ros_node.reset_nav_config(save_disk=bool(body.get("save_disk", True))))
             elif path == "/api/nav/goal":
                 self._send_json(ros_node.set_nav_goal(body))
             elif path == "/api/nav/cancel":
@@ -2409,7 +2595,27 @@ def make_handler(ros_node: WebVizNode):
                     result = ros_node.uart_mon.periodic_start(str(body.get("data", "")), float(body.get("interval", 0.1)))
                     self._send_json(result, HTTPStatus.LOCKED if result.get("code") == "estop_locked" else HTTPStatus.OK)
             elif path == "/api/map/save":
-                self._send_json(ros_node.save_map(str(body.get("name", ""))))
+                self._send_json(ros_node.save_map(str(body.get("name", "")), stop_slam=bool(body.get("stop_slam", False))))
+            elif path == "/api/map/cad/autofit":
+                res = cad_aligner.autofit_cad_to_slam(
+                    map_id=str(body.get("map_id") or body.get("map") or ""),
+                    maps_dir=ros_node._maps_dir(),
+                    cad_id=str(body.get("cad_id") or "default"),
+                    initial_guess=body.get("initial_guess") if isinstance(body.get("initial_guess"), dict) else None,
+                    allow_scale=bool(body.get("allow_scale", False)),
+                    scale_override=float(body.get("scale", 1.0) or 1.0),
+                )
+                self._send_json(res, HTTPStatus.OK)
+            elif path == "/api/map/cad/alignment":
+                res = cad_aligner.save_alignment(body, maps_dir=ros_node._maps_dir())
+                self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
+            elif path == "/api/map/cad/upload":
+                res = cad_aligner.save_uploaded_cad(
+                    name=str(body.get("name", "")),
+                    image_b64=str(body.get("image_b64", "")),
+                    resolution=float(body.get("resolution", 0.02) or 0.02),
+                )
+                self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
             elif path == "/api/map/reset":
                 ros_node.cancel_nav("地图重置")
                 self._send_json(ros_node.reset_mapping())

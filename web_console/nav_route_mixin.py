@@ -17,7 +17,7 @@ import time
 import cv2
 import numpy as np
 
-from steering_calibration import CENTER_CMD, calibrated_steer
+from steering_calibration import CENTER_CMD, LEFT_LIMIT_CMD, RIGHT_LIMIT_CMD, calibrated_steer
 
 
 _NEIGHBORS = (
@@ -126,28 +126,128 @@ def _simplify_path(blocked, grid_path, resolution):
 
 
 class NavRouteMixin:
+    _NAV_FLOAT_BOUNDS = {
+        "kp": (0.2, 3.0),
+        "ki": (0.0, 1.0),
+        "kd": (0.0, 1.0),
+        "lookahead_m": (0.24, 1.0),
+        "stop_dist_m": (0.15, 1.50),
+        "obs_min_range_m": (0.0, 0.25),
+        "obs_half_angle_deg": (15.0, 50.0),
+        "obs_pause_timeout_s": (2.0, 30.0),
+        "scan_timeout_s": (0.5, 3.0),
+        "behind_deg": (110.0, 170.0),
+        "pose_timeout_s": (0.8, 5.0),
+        "corner_slow_35": (0.35, 1.0),
+        "corner_slow_20": (0.50, 1.0),
+    }
+    _NAV_INT_BOUNDS = {
+        "max_vx": (150, 300),
+        "max_steer": (150, 1500),
+        "obs_min_points": (1, 10),
+        "obs_debounce_frames": (1, 8),
+        "behind_frames": (2, 10),
+        "steer_center_cmd": (-650, -150),
+    }
+    _NAV_BOOL_KEYS = ("use_keepout", "obs_enabled", "obs_auto_resume", "behind_enabled")
+
+    def _default_nav_cfg(self) -> dict:
+        return {
+            "max_vx": 180,
+            "max_steer": 1450,
+            "kp": 1.2,
+            "ki": 0.08,
+            "kd": 0.10,
+            "lookahead_m": 0.36,
+            "corner_slow_35": 0.55,
+            "corner_slow_20": 0.75,
+            "steer_center_cmd": int(CENTER_CMD),
+            "obs_enabled": bool(self._expo_backend),
+            "stop_dist_m": 0.25,
+            "obs_min_range_m": 0.06,
+            "obs_half_angle_deg": 35.0,
+            "obs_min_points": 3,
+            "obs_debounce_frames": 3,
+            "obs_auto_resume": False,
+            "obs_pause_timeout_s": 8.0,
+            "scan_timeout_s": 1.0,
+            "behind_enabled": True,
+            "behind_deg": 155.0,
+            "behind_frames": 4,
+            "pose_timeout_s": 2.0,
+            "use_keepout": True,
+        }
+
+    def _sanitize_nav_cfg_updates(self, body: dict) -> dict:
+        updates = {}
+        if "stop_dist_m" in body and body["stop_dist_m"] is not None:
+            v_sd = _as_float(body["stop_dist_m"])
+            if v_sd <= 0.0:
+                updates["obs_enabled"] = False
+            else:
+                updates["stop_dist_m"] = round(_clamp(v_sd, *self._NAV_FLOAT_BOUNDS["stop_dist_m"]), 3)
+        for key, (lo, hi) in self._NAV_INT_BOUNDS.items():
+            if key in body and body[key] is not None:
+                updates[key] = int(round(_clamp(_as_float(body[key]), lo, hi)))
+        for key, (lo, hi) in self._NAV_FLOAT_BOUNDS.items():
+            if key == "stop_dist_m":
+                continue
+            if key in body and body[key] is not None:
+                updates[key] = round(_clamp(_as_float(body[key]), lo, hi), 3)
+        for key in self._NAV_BOOL_KEYS:
+            if key in body and body[key] is not None:
+                updates[key] = bool(body[key])
+        return updates
+
+    def _load_nav_tuning_file(self) -> None:
+        if not self._tuning_file.is_file():
+            return
+        try:
+            raw = json.loads(self._tuning_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                updates = self._sanitize_nav_cfg_updates(raw)
+                self.nav_state["cfg"].update(updates)
+        except Exception:
+            pass
+
+    def _calibrated_steer_with_center(self, command: int, full_scale: int, center_cmd: int) -> int:
+        bounded = max(-full_scale, min(full_scale, int(command)))
+        c_cmd = int(_clamp(center_cmd, -650, -150))
+        span = (c_cmd - LEFT_LIMIT_CMD) if bounded < 0 else (RIGHT_LIMIT_CMD - c_cmd)
+        delta = (2 * bounded * span + full_scale) // (2 * full_scale)
+        return int(_clamp(c_cmd + delta, LEFT_LIMIT_CMD, RIGHT_LIMIT_CMD))
+
+    def _record_stop_event_locked(self, state: str, reason: str, detail: dict | None = None) -> None:
+        ev = {
+            "ts": time.strftime("%H:%M:%S"),
+            "state": state,
+            "reason": reason,
+            "detail": detail or {},
+        }
+        self.nav_state["stop_reason"] = reason
+        hist = self.nav_state.setdefault("stop_history", [])
+        hist.insert(0, ev)
+        del hist[5:]
+
     def _init_nav_route(self, voxguard_dir: Path):
         self.keepout_raw = None
         self.relocalizing = False
         self.relocalize_msg = ""
+        self._expo_backend = os.environ.get("VOXGUARD_EXPO_BACKEND") == "1"
+        self._tuning_file = voxguard_dir / "config" / "nav_tuning.json"
         self.nav_state = {
             "active": False, "state": "IDLE", "msg": "待机（点击地图选点导航）",
             "goal": None, "path": [], "lookahead": None, "path_seq": 0,
-            "dist_m": 0.0, "alpha_deg": 0.0, "vx": 0, "steer": 0, "front_min_m": None,
-            "cfg": {
-                "max_vx": 180, "max_steer": 1450, "kp": 1.2, "ki": 0.08, "kd": 0.10,
-                "lookahead_m": 0.36, "stop_dist_m": 0.0, "use_keepout": True,
-            },
+            "dist_m": 0.0, "alpha_deg": 0.0, "cte_cm": 0.0, "vx": 0, "steer": 0,
+            "front_min_m": None, "stop_reason": "", "stop_history": [],
+            "cfg": self._default_nav_cfg(),
         }
-        self._expo_backend = os.environ.get("VOXGUARD_EXPO_BACKEND") == "1"
-        if self._expo_backend:
-            self.nav_state["cfg"]["stop_dist_m"] = 0.25
+        self._load_nav_tuning_file()
+        self.nav_state["active"] = False
         self._reset_nav_pid()
         self._last_pose_mono = 0.0
-        self._nav_wp_idx = 0
-        self._loop_start_idx = 0
-        self._loop_crossing = False
         self._nav_generation = 0
+        self._nav_wp_idx = 0
         self._nav_plan_lock = threading.Lock()
         self._route_file = voxguard_dir / "config" / "demo_route.json"
         self.route_state = {
@@ -160,6 +260,9 @@ class NavRouteMixin:
         self._nav_int = self._nav_prev_alpha = self._nav_prev_ts = self._nav_d_filt = 0.0
         self._nav_prev_steer = 0
         self._behind_frames = 0
+        self._obs_hit_frames = 0
+        self._obs_clear_frames = 0
+        self._obs_pause_since = 0.0
 
     def _cancel_nav_locked(self, reason="导航已取消", stop_uart=False):
         was_active = self.nav_state["active"]
@@ -168,13 +271,15 @@ class NavRouteMixin:
         self.route_state["looping"] = False
         self._reset_nav_pid()
         if stop_uart and was_active:
-            result = self.uart_mon.send_structured(0, 0, 0, 0, 0)
-            # Leave the watchdog eligible to retry failed zero frames.
+            c_cmd = int(self.nav_state["cfg"].get("steer_center_cmd", CENTER_CMD))
+            result = self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
             self._drive_active = not result.get("ok", False)
 
-    def _finish_nav_locked(self, state, reason):
+    def _finish_nav_locked(self, state, reason, detail=None):
         self._cancel_nav_locked(reason, stop_uart=True)
         self.nav_state["state"] = state
+        if state not in ("IDLE", "ARRIVED"):
+            self._record_stop_event_locked(state, reason, detail=detail)
 
     def cancel_nav(self, reason="用户取消导航"):
         with self.lock:
@@ -184,27 +289,54 @@ class NavRouteMixin:
             return {"ok": True, **self.get_nav_slim()}
 
     def update_nav_config(self, body):
-        limits = {
-            "max_vx": (150, 300), "max_steer": (150, 1500), "kp": (0.2, 3.0),
-            "ki": (0.0, 1.0), "kd": (0.0, 1.0), "lookahead_m": (0.24, 1.0),
-            "stop_dist_m": (0.0, 3.8),
-        }
         try:
-            patch = {k: _clamp(_as_float(body[k]), *bounds) for k, bounds in limits.items() if k in body}
-            for key in ("max_vx", "max_steer"):
-                if key in patch:
-                    patch[key] = int(round(patch[key]))
-            if "use_keepout" in body:
-                if type(body["use_keepout"]) is not bool:
-                    raise ValueError("use_keepout must be boolean")
-                patch["use_keepout"] = body["use_keepout"]
+            updates = self._sanitize_nav_cfg_updates(body if isinstance(body, dict) else {})
         except (TypeError, ValueError, OverflowError) as exc:
             return {"ok": False, "error": str(exc)}
         with self.lock:
-            self.nav_state["cfg"].update(patch)
-            if patch:
+            self.nav_state["cfg"].update(updates)
+            if updates:
                 self._nav_generation += 1
-            return {"ok": True, "cfg": dict(self.nav_state["cfg"])}
+            return {
+                "ok": True,
+                "cfg": dict(self.nav_state["cfg"]),
+                "defaults": self._default_nav_cfg(),
+                "stop_reason": self.nav_state.get("stop_reason", ""),
+                "stop_history": list(self.nav_state.get("stop_history", [])),
+                "hard_limits": {
+                    "estop_disableable": False,
+                    "uart_watchdog_disableable": False,
+                    "pose_timeout_disableable": False,
+                },
+            }
+
+    def save_nav_config(self, body=None):
+        if isinstance(body, dict) and body:
+            res = self.update_nav_config(body)
+            if not res.get("ok"):
+                return res
+        with self.lock:
+            cfg_copy = dict(self.nav_state["cfg"])
+        try:
+            self._tuning_file.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=str(self._tuning_file.parent), prefix=".nav_tuning_", suffix=".tmp", delete=False
+            ) as tf:
+                json.dump(cfg_copy, tf, ensure_ascii=False, indent=2)
+                tf.write("\n")
+                tmp_path = tf.name
+            os.replace(tmp_path, str(self._tuning_file))
+            return {"ok": True, "path": str(self._tuning_file), "cfg": cfg_copy}
+        except Exception as exc:
+            return {"ok": False, "error": f"配置保存失败: {exc}"}
+
+    def reset_nav_config(self, save_disk: bool = True):
+        defaults = self._default_nav_cfg()
+        with self.lock:
+            self.nav_state["cfg"] = dict(defaults)
+        if save_disk:
+            return self.save_nav_config()
+        return {"ok": True, "cfg": dict(defaults)}
 
     def get_nav_snapshot(self):
         with self.lock:
@@ -270,8 +402,10 @@ class NavRouteMixin:
             return "正在重定位"
         if self.route_state["recording"]:
             return "正在采集路线"
-        if not self.pose.get("available") or time.monotonic() - self._last_pose_mono > 2.0:
-            return "定位未就绪或位姿超时"
+        pose_to = float(self.nav_state["cfg"].get("pose_timeout_s", 2.0))
+        if not self.pose.get("available") or time.monotonic() - self._last_pose_mono > pose_to:
+            age = round(time.monotonic() - self._last_pose_mono, 2) if self._last_pose_mono > 0 else -1
+            return f"定位未就绪或位姿超时 ({age}s > {pose_to:.1f}s)"
         return ""
 
     def _begin_nav_locked(self, path, goal, msg, preview, loop_start=None):
@@ -549,27 +683,120 @@ class NavRouteMixin:
             self._finish_nav_locked("ARRIVED", "已抵达目标")
             return
 
+        scan_timeout_s = float(cfg.get("scan_timeout_s", 1.0))
+        obs_enabled = bool(cfg.get("obs_enabled", True)) and float(cfg.get("stop_dist_m", 0.25)) > 0.0
+        stop_dist_m = float(cfg.get("stop_dist_m", 0.25))
+        obs_min_r = float(cfg.get("obs_min_range_m", 0.06))
+        tan_half = math.tan(math.radians(float(cfg.get("obs_half_angle_deg", 35.0))))
+        obs_min_pts = int(cfg.get("obs_min_points", 3))
+        obs_debounce = int(cfg.get("obs_debounce_frames", 3))
+        obs_auto_resume = bool(cfg.get("obs_auto_resume", False))
+        obs_pause_to = float(cfg.get("obs_pause_timeout_s", 8.0))
+
         front = None
-        if now - self.last_scan_ts <= 1.0:
-            forward = [(float(px) - 0.10, float(py)) for px, py in self.scan_points]
-            front = min((math.hypot(lx, ly) for lx, ly in forward if lx > 0 and abs(ly) <= 0.70 * lx), default=None)
+        nearest_pt = None
+        hit_count = 0
+        scan_age = now - self.last_scan_ts
+        if scan_age <= scan_timeout_s:
+            for px, py in self.scan_points:
+                # scan_points are in laser_frame (x=-0.10m behind base_link) -> convert to base_link
+                lx = float(px) - 0.10
+                ly = float(py)
+                if lx <= 0.0 or abs(ly) > tan_half * lx:
+                    continue
+                d = math.hypot(lx, ly)
+                if d <= obs_min_r:
+                    continue
+                if front is None or d < front:
+                    front = d
+                    nearest_pt = (round(lx, 3), round(ly, 3))
+                if d <= stop_dist_m:
+                    hit_count += 1
         nav["front_min_m"] = round(front, 3) if front is not None else None
-        if cfg["stop_dist_m"] > 0 and (now - self.last_scan_ts > 1.0 or
-                                      (front is not None and front <= cfg["stop_dist_m"])):
-            self._finish_nav_locked("OBSTACLE_STOP", "前方障碍或雷达数据超时")
-            return
+
+        if obs_enabled:
+            if scan_age > scan_timeout_s:
+                self._finish_nav_locked(
+                    "OBSTACLE_STOP",
+                    f"雷达数据超时 ({scan_age:.2f}s > {scan_timeout_s:.1f}s)",
+                    detail={"scan_age_s": round(scan_age, 2), "timeout_s": scan_timeout_s},
+                )
+                return
+            if hit_count >= obs_min_pts:
+                self._obs_hit_frames += 1
+                self._obs_clear_frames = 0
+            else:
+                self._obs_hit_frames = 0
+                if nav["state"] == "OBSTACLE_PAUSE" and (front is None or front > stop_dist_m + 0.10):
+                    self._obs_clear_frames += 1
+                    if self._obs_clear_frames >= 3:
+                        nav["state"] = "NAVIGATING"
+                        self._obs_pause_since = 0.0
+                        self._obs_clear_frames = 0
+                else:
+                    self._obs_clear_frames = 0
+
+            if self._obs_hit_frames >= obs_debounce or nav["state"] == "OBSTACLE_PAUSE":
+                pt_txt = f"({nearest_pt[0]:.2f},{nearest_pt[1]:.2f})m" if nearest_pt else "--"
+                f_txt = f"{front:.2f}m" if front is not None else "--"
+                detail = {
+                    "front_min_m": round(front, 3) if front is not None else None,
+                    "nearest_xy": nearest_pt,
+                    "hit_points": hit_count,
+                    "streak_frames": self._obs_hit_frames,
+                    "stop_dist_m": stop_dist_m,
+                }
+                if obs_auto_resume:
+                    if not self._obs_pause_since:
+                        self._obs_pause_since = now
+                        self._record_stop_event_locked(
+                            "OBSTACLE_PAUSE",
+                            f"前向避障暂停: {f_txt}<={stop_dist_m:.2f}m 点={hit_count} 帧={self._obs_hit_frames} 最近={pt_txt}",
+                            detail=detail,
+                        )
+                    paused_s = now - self._obs_pause_since
+                    if paused_s >= obs_pause_to:
+                        self._finish_nav_locked(
+                            "OBSTACLE_STOP",
+                            f"避障暂停超时({paused_s:.1f}s>={obs_pause_to:.1f}s): {f_txt} 最近={pt_txt}",
+                            detail=detail,
+                        )
+                        return
+                    c_cmd = int(cfg.get("steer_center_cmd", CENTER_CMD))
+                    self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
+                    nav.update(
+                        state="OBSTACLE_PAUSE",
+                        vx=0,
+                        steer=c_cmd,
+                        msg=f"避障暂停 ({paused_s:.1f}/{obs_pause_to:.0f}s) · 最近 {f_txt} {pt_txt} · 命中{hit_count}点",
+                    )
+                    return
+                self._finish_nav_locked(
+                    "OBSTACLE_STOP",
+                    f"前向避障: {f_txt}<={stop_dist_m:.2f}m (命中{hit_count}点, 连续{self._obs_hit_frames}帧, 最近{pt_txt})",
+                    detail=detail,
+                )
+                return
 
         self._advance_waypoint_locked(path, x, y, looping)
         target = self._lookahead_locked(path, x, y, yaw, looping)
         alpha = _angle(math.atan2(target[1] - y, target[0] - x) - yaw)
         degrees = abs(math.degrees(alpha))
         nav.update(alpha_deg=round(math.degrees(alpha), 1), lookahead=[round(v, 3) for v in target])
-        # Debounce BEHIND_STOP (require 4 consecutive frames = 0.4s) so a single pose jitter never aborts a lap
-        if degrees > (155 if looping else 135):
-            self._behind_frames = getattr(self, "_behind_frames", 0) + 1
-            if self._behind_frames >= 4:
-                self._finish_nav_locked("BEHIND_STOP", "目标在车后方，已停车")
-                return
+        if bool(cfg.get("behind_enabled", True)):
+            b_deg = float(cfg.get("behind_deg", 155.0)) if looping else min(float(cfg.get("behind_deg", 155.0)), 135.0)
+            b_req = int(cfg.get("behind_frames", 4))
+            if degrees > b_deg:
+                self._behind_frames = getattr(self, "_behind_frames", 0) + 1
+                if self._behind_frames >= b_req:
+                    self._finish_nav_locked(
+                        "BEHIND_STOP",
+                        f"目标在车后方 ({degrees:.1f}° > {b_deg:.0f}°, 连续{self._behind_frames}帧)",
+                        detail={"alpha_deg": round(degrees, 1), "limit_deg": b_deg, "frames": self._behind_frames},
+                    )
+                    return
+            else:
+                self._behind_frames = 0
         else:
             self._behind_frames = 0
 
@@ -602,7 +829,8 @@ class NavRouteMixin:
         else:
             relative_steer = raw_rel_steer
         self._nav_prev_steer = relative_steer
-        steer = calibrated_steer(relative_steer, full_scale)
+        c_cmd = int(cfg.get("steer_center_cmd", CENTER_CMD))
+        steer = self._calibrated_steer_with_center(relative_steer, full_scale, c_cmd)
 
         # Corner pre-braking: peek ~0.85m ahead along the route to slow down BEFORE entering sharp turns
         upcoming_deg = degrees
@@ -613,7 +841,9 @@ class NavRouteMixin:
             if math.dist((x, y), far_pt) > 0.25:
                 far_a = abs(math.degrees(_angle(math.atan2(far_pt[1] - y, far_pt[0] - x) - yaw)))
                 upcoming_deg = max(degrees, far_a)
-        scale = 0.55 if upcoming_deg >= 35 else 0.75 if upcoming_deg >= 20 else 1.0
+        slow35 = float(cfg.get("corner_slow_35", 0.55))
+        slow20 = float(cfg.get("corner_slow_20", 0.75))
+        scale = slow35 if upcoming_deg >= 35 else slow20 if upcoming_deg >= 20 else 1.0
         vx = _clamp(round(cfg["max_vx"] * scale), 150, cfg["max_vx"])
         result = self.uart_mon.send_structured(0, 0, vx, 0, steer)
         if not result.get("ok"):

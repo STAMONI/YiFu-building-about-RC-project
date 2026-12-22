@@ -659,9 +659,94 @@ def test_7_v501_patches() -> dict:
     }
 
 
+
+def test_8_deadlock_cv_decay_lost_self_heal_and_initialpose() -> dict:
+    """Test 8: Deadlock reproduction (stale cv_vx + out-of-window loss) -> cv_vx zeroing -> LOST split -> rate-limited self-heal -> /initialpose instant unlock."""
+    cfg = load_config_v5()
+    cfg["recovery"]["lost_streak_threshold"] = 6
+    cfg["recovery"]["self_heal_interval_s"] = 0.50
+    cfg["recovery"]["self_heal_confirm_frames"] = 2
+
+    grid, res, ox, oy = build_room_map(width_m=5.2, height_m=3.8, add_asymmetric_pillar=False)
+    # Add two asymmetric interior obstacle boxes so 360-deg global self-heal has a unique unambiguous peak
+    # Make room strongly L-shaped (fill SE corner) so 360-deg global self-heal has a unique unambiguous peak
+    ib1 = (0.3, 2.5, -1.8, -0.1)
+    c0, c1 = int(round((ib1[0] - ox) / res)), int(round((ib1[1] - ox) / res))
+    r0, r1 = int(round((ib1[2] - oy) / res)), int(round((ib1[3] - oy) / res))
+    grid[r0 : r1 + 1, c0 : c1 + 1] = 100
+    bounds = room_inner_bounds(grid, res, ox, oy)
+    rng_gen = np.random.default_rng(2026)
+    pboxes = [ib1]
+
+    core = LocalizerCoreV5(cfg)
+    core.set_map(grid, res, ox, oy)
+
+    # 1. Start locked at p_init
+    p_init = (-1.5, 0.8, 0.15)
+    core.set_pose(*p_init)
+    t = 10.0
+    for _ in range(3):
+        t += 0.10
+        core.update_imu(t, 0.0, acc_norm_mps2=9.81)
+        rng = simulate_moving_scan(lambda _t: p_init, t, -0.10, 0.0, bounds, rng_gen, pillar_boxes=pboxes)
+        r = core.process_scan(rng, 0.0, -math.tau / 450.0, t_stamp=t, scan_time=0.10)
+        assert r.hit_rate >= 0.85, f"Initial lock failed: {r}"
+
+    # 2. Inject stale cv_vx = 0.52 m/s and teleport car far outside local S3 window (wheel_stale=True)
+    core.cv_vx = 0.52
+    p_true = (-0.4, 0.5, math.radians(120.0))
+    saw_lost = False
+    cv_zeroed_quickly = False
+    fast_skip_seen = False
+    healed = False
+    cv_trace = []
+    pos_err = 99.0
+    yaw_err = 180.0
+
+    for step in range(30):
+        t += 0.10
+        core.update_imu(t, 0.0, acc_norm_mps2=9.81)
+        rng = simulate_moving_scan(lambda _t: p_true, t, -0.10, 0.0, bounds, rng_gen, pillar_boxes=pboxes)
+        r = core.process_scan(rng, 0.0, -math.tau / 450.0, t_stamp=t, scan_time=0.10)
+        cv_trace.append(round(r.cv_vx_mps, 4))
+        if r.state == "LOST":
+            saw_lost = True
+        if step <= 6 and r.cv_vx_mps == 0.0:
+            cv_zeroed_quickly = True
+        if r.stage == 4 and r.state == "LOST" and r.solve_ms < 25.0:
+            fast_skip_seen = True
+        pos_err = math.hypot(r.x - p_true[0], r.y - p_true[1])
+        yaw_err = math.degrees(abs(wrap_angle(r.yaw - p_true[2])))
+        if r.state in ("TRACKING", "WHEEL_STALE") and pos_err < 0.12 and yaw_err < 5.0:
+            healed = True
+            break
+
+    assert saw_lost, "Expected LOST state when out of local window"
+    assert cv_zeroed_quickly, f"cv_vx did not decay to 0 quickly: {cv_trace[:8]}"
+    assert fast_skip_seen, "Expected rate-limited fast-skip frames during LOST"
+    assert healed, f"Self-healing failed to recover pose; last=({r.x:.2f},{r.y:.2f},{math.degrees(r.yaw):.1f}deg, state={r.state}, sc={r.score:.3f}, m={r.peak_margin:.3f})"
+    assert abs(core.cv_vx) < 1e-6, f"cv_vx not zeroed after self-heal commit: {core.cv_vx}"
+
+    # 3. Verify /initialpose (set_pose) instantly unlocks and resets all deadlock counters
+    core.cv_vx = 0.45
+    core._poor_streak = 12
+    core._reject_streak = 15
+    core._self_heal_votes = 1
+    core.set_pose(*p_init, reset_votes=True)
+    assert core.cv_vx == 0.0 and core._poor_streak == 0 and core._reject_streak == 0 and core._self_heal_votes == 0
+
+    return {
+        "cv_trace_first_6": cv_trace[:6],
+        "healed_pos_err_cm": round(pos_err * 100.0, 2),
+        "healed_yaw_err_deg": round(yaw_err, 2),
+        "fast_skip_ok": fast_skip_seen,
+        "initialpose_reset_ok": True,
+    }
+
+
 def main() -> None:
     print("=" * 74)
-    print("VoxGuard Localizer v5.0.1 — Offline Quantitative Verification Suite (7 Tests)")
+    print("VoxGuard Localizer v5.0.1 — Offline Quantitative Verification Suite (8 Tests)")
     print("=" * 74)
     t0 = time.perf_counter()
 
@@ -673,6 +758,7 @@ def main() -> None:
         ("Test 5: 30% North Breach + Chair Clutter + Latency (<15ms)", test_5_north_breach_30pct_and_clutter_and_speed),
         ("Test 6: Anti-180 Bimodal AMBIGUOUS Gate & 4-Frame Jump Voting", test_6_anti_180_ambiguity_and_multiframe_voting),
         ("Test 7: v5.0.1 Patches (BLAS=1, imu_frozen, cv_damped, wheel_ref_x)", test_7_v501_patches),
+        ("Test 8: Deadlock cv_vx Decay, LOST Split, Self-Heal & InitialPose", test_8_deadlock_cv_decay_lost_self_heal_and_initialpose),
     ]
 
     all_ok = True
@@ -691,7 +777,7 @@ def main() -> None:
 
     total_s = time.perf_counter() - t0
     print("\n" + "=" * 74)
-    print(f"ALL 7 OFFLINE TESTS PASSED ({total_s:.2f} s total)")
+    print(f"ALL 8 OFFLINE TESTS PASSED ({total_s:.2f} s total)")
     print("=" * 74)
     if not all_ok:
         sys.exit(1)

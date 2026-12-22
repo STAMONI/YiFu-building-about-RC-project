@@ -64,3 +64,12 @@ log/
 # Added backup ignores
 web_console/.bak_*/
 web_console/*_bak_slam.py
+
+# Local backup files, candidate alignments and preview images
+*_bak_*.py
+*_bak_*.js
+*_bak_*.html
+*_bak_*.yaml
+*_bak_*.json
+config/map_alignments/*.candidate.json
+eval/map_fit_preview/

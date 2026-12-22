@@ -170,6 +170,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "stage3_xy_step_m": 0.08,
         "stage3_yaw_deg": 25.0,
         "stage3_yaw_step_deg": 5.0,
+        "reject_cv_decay": 0.40,
+        "reject_cv_zero_streak": 3,
+        "lost_streak_threshold": 10,
+        "self_heal_interval_s": 0.90,
+        "self_heal_min_hit_rate": 0.78,
+        "self_heal_confirm_frames": 2,
         "distinct_peak_dist_m": 0.50,
         "distinct_peak_yaw_deg": 45.0,
         "min_abs_score": 0.68,
@@ -865,6 +871,10 @@ class LocalizerCoreV5:
         self.last_cmd_t: float | None = None
 
         self._poor_streak = 0
+        self._reject_streak = 0
+        self._last_self_heal_t: float | None = None
+        self._self_heal_cand_pose: tuple[float, float, float] | None = None
+        self._self_heal_votes = 0
         self._last_cold_init_t: float | None = None
         self._pending_jump_pose: tuple[float, float, float] | None = None
         self._pending_jump_odom: tuple[float, float, float] | None = None
@@ -892,10 +902,26 @@ class LocalizerCoreV5:
         self.cv_vx = 0.0
         self.cv_omega = 0.0
         self._poor_streak = 0
+        self._reject_streak = 0
+        self._last_self_heal_t = None
+        self._self_heal_cand_pose = None
+        self._self_heal_votes = 0
         if reset_votes:
             self._pending_jump_pose = None
             self._pending_jump_odom = None
             self._pending_jump_votes = 0
+
+    def _decay_cv_on_reject(self) -> None:
+        rec = self.cfg["recovery"]
+        self._reject_streak += 1
+        decay = float(rec.get("reject_cv_decay", 0.40))
+        zero_streak = max(1, int(rec.get("reject_cv_zero_streak", 3)))
+        self.cv_vx *= decay
+        self.cv_omega *= decay
+        if self._reject_streak >= zero_streak or abs(self.cv_vx) < 0.02:
+            self.cv_vx = 0.0
+        if self._reject_streak >= zero_streak or abs(self.cv_omega) < 0.02:
+            self.cv_omega = 0.0
 
     def update_wheel(self, t_mono: float, v_raw_mps: float) -> None:
         self.odom.update_wheel(t_mono, v_raw_mps)
@@ -1475,7 +1501,13 @@ class LocalizerCoreV5:
         self.pose_ready = True
         self._commit_pose_at_odom(p1, t_odom_rel)
         self._prev_scan_odom = t_odom_rel
+        self._prev_committed_pose = p1
+        self.cv_vx = 0.0
+        self.cv_omega = 0.0
         self._poor_streak = 0
+        self._reject_streak = 0
+        self._self_heal_cand_pose = None
+        self._self_heal_votes = 0
         self._pending_jump_pose = None
         self._pending_jump_odom = None
         self._pending_jump_votes = 0
@@ -1607,6 +1639,13 @@ class LocalizerCoreV5:
         wd_cfg = self.cfg["wheel_and_deskew"]
         if bool(wd_cfg.get("cv_damped_enabled", True)):
             d_yaw_cv = (self.cv_omega * dt_frame) if (imu_untrusted and abs(self.cv_omega) > 1e-4) else 0.0
+            vmax_cv = float(self.cfg["wheel_and_deskew"].get("cv_max_speed_mps", 1.50))
+            if wheel_stale:
+                self.cv_vx = max(-vmax_cv, min(vmax_cv, self.cv_vx))
+                if self.gyro.is_stationary and abs(self.cv_vx) > 0.0:
+                    self.cv_vx *= 0.5
+                    if abs(self.cv_vx) < 0.02:
+                        self.cv_vx = 0.0
             dx_cv = (self.cv_vx * dt_frame) if (wheel_stale and abs(self.cv_vx) > 1e-4) else 0.0
             if abs(dx_cv) > 0.0 or abs(d_yaw_cv) > 0.0:
                 ym_cv = x_pred[2] + 0.5 * d_yaw_cv
@@ -1690,6 +1729,129 @@ class LocalizerCoreV5:
         else:
             self._poor_streak = 0
 
+        lost_thresh = max(int(rec["stage3_poor_streak"]) + 2, int(rec.get("lost_streak_threshold", 10)))
+        min_abs = float(rec["min_abs_score"])
+        req_margin = float(rec["peak_margin"])
+
+        # --- Rate-Limited Global Self-Healing when deeply LOST (avoids 60ms/frame S3 spin) ---
+        if self._reject_streak >= lost_thresh and best_sc < min_abs:
+            stage = 4
+            heal_interval = float(rec.get("self_heal_interval_s", 0.90))
+            due = (self._last_self_heal_t is None) or ((t_end - self._last_self_heal_t) >= heal_interval)
+            if not due:
+                self._decay_cv_on_reject()
+                self._sync_live_pose_from_map_odom()
+                dt_ms = (time.perf_counter() - t_perf0) * 1000.0
+                res_lost = FrameResultV5(
+                    state="LOST",
+                    pose_ready=True,
+                    x=self.x, y=self.y, yaw=self.yaw,
+                    x_pred=x_pred[0], y_pred=x_pred[1], yaw_pred=x_pred[2],
+                    odom_x=t_odom_end[0], odom_y=t_odom_end[1], odom_yaw=t_odom_end[2],
+                    score=best_sc, hit_rate=hit_rate, med_cm=med_cm,
+                    north_penetration_ratio=north_pen, lambda_ratio=0.0,
+                    peak_margin=0.0, degenerate_flag=False, slip_flag=slip_flag,
+                    wheel_stale=wheel_stale, imu_frozen=self.gyro.imu_frozen,
+                    cv_vx_mps=self.cv_vx, ambiguous_flag=False, stage=4,
+                    pending_jump_votes=self._self_heal_votes, solve_ms=dt_ms,
+                    wheel_age_ms=self.odom.wheel_age_ms(t_end),
+                    gyro_bias_z=self.gyro.bias_z, deskew_enabled=self.odom.deskew_enabled,
+                )
+                self.last_result = res_lost
+                return res_lost
+
+            self._last_self_heal_t = t_end
+            mf = self.map_field
+            stride = max(1, int(round(0.24 * mf.inv_res)))
+            ys_g, xs_g = np.mgrid[0 : mf.h : stride, 0 : mf.w : stride]
+            xs_g, ys_g = xs_g.ravel(), ys_g.ravel()
+            keep_g = mf.is_free[ys_g, xs_g]
+            cx_g = (mf.ox + xs_g[keep_g] * mf.res).astype(np.float32)
+            cy_g = (mf.oy + ys_g[keep_g] * mf.res).astype(np.float32)
+            yaw_g = np.radians(np.arange(0.0, 360.0, 10.0))
+            modes_g = self._coarse_plus_gn_search(
+                (0.0, 0.0, 0.0), cx_g, cy_g, yaw_g, bx, by, weights,
+                x_pred=None, p_inv=None, prior_weight=0.0,
+                deadline_perf=t_perf0 + 0.45, probe_180_twin=True,
+            )
+            heal_min_hit = float(rec.get("self_heal_min_hit_rate", 0.78))
+            heal_req_votes = max(1, int(rec.get("self_heal_confirm_frames", 2)))
+            heal_state = "LOST"
+            heal_sc, heal_margin, heal_hit, heal_med, heal_np = best_sc, 0.0, hit_rate, med_cm, north_pen
+            if modes_g:
+                _, h_sc1, h_p1 = modes_g[0]
+                h_sc2 = modes_g[1][1] if len(modes_g) >= 2 else 0.0
+                heal_sc = h_sc1
+                heal_margin = h_sc1 - h_sc2
+                heal_hit, heal_med, heal_np = self._compute_scan_diagnostics(h_p1, bx, by)
+                h_bimodal = (len(modes_g) >= 2) and (heal_margin < req_margin)
+                if h_bimodal:
+                    heal_state = "AMBIGUOUS"
+                    self._self_heal_votes = 0
+                    self._self_heal_cand_pose = None
+                elif h_sc1 >= min_abs and heal_hit >= heal_min_hit:
+                    if self._self_heal_cand_pose is not None:
+                        md = math.hypot(h_p1[0] - self._self_heal_cand_pose[0], h_p1[1] - self._self_heal_cand_pose[1])
+                        ma = math.degrees(abs(wrap_angle(h_p1[2] - self._self_heal_cand_pose[2])))
+                        if md <= float(rec["jump_match_tol_m"]) and ma <= float(rec["jump_match_tol_deg"]):
+                            self._self_heal_votes += 1
+                            self._self_heal_cand_pose = h_p1
+                        else:
+                            self._self_heal_cand_pose = h_p1
+                            self._self_heal_votes = 1
+                    else:
+                        self._self_heal_cand_pose = h_p1
+                        self._self_heal_votes = 1
+                    if self._self_heal_votes >= heal_req_votes:
+                        self._commit_pose_at_odom(h_p1, t_odom_end)
+                        self._prev_committed_pose = h_p1
+                        self.cv_vx = 0.0
+                        self.cv_omega = 0.0
+                        self._poor_streak = 0
+                        self._reject_streak = 0
+                        self._self_heal_votes = 0
+                        self._self_heal_cand_pose = None
+                        self._pending_jump_votes = 0
+                        self._pending_jump_pose = None
+                        dt_ms = (time.perf_counter() - t_perf0) * 1000.0
+                        res_healed = FrameResultV5(
+                            state="WHEEL_STALE" if wheel_stale else "TRACKING",
+                            pose_ready=True,
+                            x=self.x, y=self.y, yaw=self.yaw,
+                            x_pred=x_pred[0], y_pred=x_pred[1], yaw_pred=x_pred[2],
+                            odom_x=t_odom_end[0], odom_y=t_odom_end[1], odom_yaw=t_odom_end[2],
+                            score=heal_sc, hit_rate=heal_hit, med_cm=heal_med,
+                            north_penetration_ratio=heal_np, lambda_ratio=1.0,
+                            peak_margin=heal_margin, degenerate_flag=False, slip_flag=False,
+                            wheel_stale=wheel_stale, imu_frozen=self.gyro.imu_frozen,
+                            cv_vx_mps=0.0, ambiguous_flag=False, stage=4,
+                            pending_jump_votes=0, solve_ms=dt_ms,
+                            wheel_age_ms=self.odom.wheel_age_ms(t_end),
+                            gyro_bias_z=self.gyro.bias_z, deskew_enabled=self.odom.deskew_enabled,
+                        )
+                        self.last_result = res_healed
+                        return res_healed
+            self._decay_cv_on_reject()
+            self._sync_live_pose_from_map_odom()
+            dt_ms = (time.perf_counter() - t_perf0) * 1000.0
+            res_lh = FrameResultV5(
+                state=heal_state,
+                pose_ready=True,
+                x=self.x, y=self.y, yaw=self.yaw,
+                x_pred=x_pred[0], y_pred=x_pred[1], yaw_pred=x_pred[2],
+                odom_x=t_odom_end[0], odom_y=t_odom_end[1], odom_yaw=t_odom_end[2],
+                score=heal_sc, hit_rate=heal_hit, med_cm=heal_med,
+                north_penetration_ratio=heal_np, lambda_ratio=0.0,
+                peak_margin=heal_margin, degenerate_flag=False, slip_flag=slip_flag,
+                wheel_stale=wheel_stale, imu_frozen=self.gyro.imu_frozen,
+                cv_vx_mps=self.cv_vx, ambiguous_flag=(heal_state == "AMBIGUOUS"), stage=4,
+                pending_jump_votes=self._self_heal_votes, solve_ms=dt_ms,
+                wheel_age_ms=self.odom.wheel_age_ms(t_end),
+                gyro_bias_z=self.gyro.bias_z, deskew_enabled=self.odom.deskew_enabled,
+            )
+            self.last_result = res_lh
+            return res_lh
+
         if self._poor_streak >= int(rec["stage3_poor_streak"]):
             stage = 3
             deadline3 = t_perf0 + 0.080
@@ -1708,25 +1870,25 @@ class LocalizerCoreV5:
                 best_j, best_sc, best_pose = modes3[0]
                 hit_rate, med_cm, north_pen = self._compute_scan_diagnostics(best_pose, bx, by)
 
-        # --- Bimodal Peak-Margin Check ---
+        # --- Bimodal Peak-Margin vs True Out-of-Window LOST Split ---
         sc2 = modes[1][1] if len(modes) >= 2 else 0.0
         peak_margin = best_sc - sc2
-        min_abs = float(rec["min_abs_score"])
-        req_margin = float(rec["peak_margin"])
 
         is_bimodal = (len(modes) >= 2) and (peak_margin < req_margin)
         is_low_conf_jump = (stage >= 2) and (best_sc < min_abs)
 
         if is_bimodal or is_low_conf_jump:
-            # AMBIGUOUS: hold RK2 wheel+IMU extrapolation (t_map_odom unchanged!), forbid blind jump!
+            # Decay & zero cv_vx on every rejected frame so stale velocity never pulls x_pred away!
+            self._decay_cv_on_reject()
             self._sync_live_pose_from_map_odom()
+            reject_state = "AMBIGUOUS" if (is_bimodal and not is_low_conf_jump) else "LOST"
             dt_ms = (time.perf_counter() - t_perf0) * 1000.0
             res_amb = FrameResultV5(
-                state="AMBIGUOUS",
+                state=reject_state,
                 pose_ready=True,
-                x=x_pred[0],
-                y=x_pred[1],
-                yaw=x_pred[2],
+                x=self.x,
+                y=self.y,
+                yaw=self.yaw,
                 x_pred=x_pred[0],
                 y_pred=x_pred[1],
                 yaw_pred=x_pred[2],
@@ -1744,7 +1906,7 @@ class LocalizerCoreV5:
                 wheel_stale=wheel_stale,
                 imu_frozen=self.gyro.imu_frozen,
                 cv_vx_mps=self.cv_vx,
-                ambiguous_flag=True,
+                ambiguous_flag=(reject_state == "AMBIGUOUS"),
                 stage=stage,
                 pending_jump_votes=self._pending_jump_votes,
                 solve_ms=dt_ms,
@@ -1855,6 +2017,9 @@ class LocalizerCoreV5:
             else:
                 self.cv_omega = 0.0
             self._prev_committed_pose = final_t_end_pose
+            self._reject_streak = 0
+            self._self_heal_votes = 0
+            self._self_heal_cand_pose = None
 
             if degenerate_flag:
                 state_str = "DEGENERATE"

@@ -61,7 +61,7 @@ class ModuleManager:
                     "scripts/start_fusion_slam.sh",
                     "fusion_slam.launch.py",
                     "ekf_node",
-                    "async_slam_toolbox_node", "__node:=map_server", "__node:=amcl", "lifecycle_manager_localization",
+                    "async_slam_toolbox_node", "imu_scan_localizer.py", "__node:=map_server", "__node:=amcl", "lifecycle_manager_localization",
                     "rtabmap_slam",
                     "astra_camera_node",
                     "fusion_rtabmap.launch.py",

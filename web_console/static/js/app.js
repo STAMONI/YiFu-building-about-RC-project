@@ -155,13 +155,36 @@ async function reconnectCsi() {
   if (img) img.src = '/video_feed_csi?t=' + Date.now();
 }
 async function saveCurrentMap() {
-  const res = await postJson('/api/map/save', {});
+  const autoFitEl = document.getElementById('chk-auto-cad-fit');
+  const autoFit = !autoFitEl || autoFitEl.checked;
+  const res = await postJson('/api/map/save', { stop_slam: false });
   const d = await res.json();
-  if (d.ok) {
-    alert(`地图已保存！\n文件：${d.yaml}\n尺寸：${d.size}`);
+  if (d.ok && d.saved) {
+    if (autoFit && d.fit_url) {
+      window.location.href = d.fit_url;
+      return;
+    }
+    alert(`地图已保存！\n名称：${d.map_id || d.name}\n尺寸：${d.size} (${d.size_m || ''})\n有效栅格：占据 ${d.occupied_cells ?? '-'} / 空闲 ${d.free_cells ?? '-'}`);
     refreshMapLibrary();
   } else {
     alert('保存地图失败：' + (d.error || '未知错误'));
+  }
+}
+async function finishMappingAndFitCad() {
+  const btn = document.getElementById('btn-finish-cad-fit');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在校验存图并停止建图...'; }
+  try {
+    const res = await postJson('/api/map/save', { stop_slam: true });
+    const d = await res.json();
+    if (d.ok && d.saved && d.fit_url) {
+      window.location.href = d.fit_url;
+      return;
+    }
+    alert('未能结束建图（建图已保持运行）：' + (d.error || '地图保存失败'));
+  } catch (e) {
+    alert('请求异常（建图未中断）：' + e);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🏁 结束建图并拟合 CAD'; }
   }
 }
 function toggleMapLibrary() {

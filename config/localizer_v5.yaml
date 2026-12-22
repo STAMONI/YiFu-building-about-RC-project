@@ -141,6 +141,13 @@ recovery:
   stage3_xy_step_m: 0.08
   stage3_yaw_deg: 25.0
   stage3_yaw_step_deg: 5.0
+  # Deadlock prevention & rate-limited self-healing relocalization (v5.0.2)
+  reject_cv_decay: 0.40              # Multiply cv_vx/cv_omega on each rejected frame
+  reject_cv_zero_streak: 3           # Force cv_vx/cv_omega = 0 after N consecutive rejects
+  lost_streak_threshold: 10          # Enter rate-limited LOST self-heal after N rejects (~1s)
+  self_heal_interval_s: 0.90         # At most 1 global self-heal search per interval (saves CPU)
+  self_heal_min_hit_rate: 0.78       # Minimum hit_rate required to accept self-heal candidate
+  self_heal_confirm_frames: 2        # Consecutive consistent self-heal candidates before commit
   # Bimodal peak margin & multi-frame jump voting:
   distinct_peak_dist_m: 0.50
   distinct_peak_yaw_deg: 45.0

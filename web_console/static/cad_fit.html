@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VoxGuard · CAD-SLAM 地图拟合对齐</title>
+  <style>
+    :root {
+      --bg: #f1f5f9; --card: #ffffff; --border: #cbd5e1;
+      --ink: #0f172a; --muted: #475569; --primary: #0f766e;
+      --accent: #0284c7; --warn-bg: #fef3c7; --warn-ink: #92400e;
+      --ok-bg: #dcfce7; --ok-ink: #166534;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, "PingFang SC", sans-serif; background: var(--bg); color: var(--ink); }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 10px 16px; background: #0f172a; color: #f8fafc;
+    }
+    header h1 { margin: 0; font-size: 16px; font-weight: 700; }
+    .hdr-meta { font-size: 12px; color: #cbd5e1; }
+    .layout { display: grid; grid-template-columns: 1fr 370px; gap: 12px; padding: 12px; height: calc(100vh - 52px); }
+    @media (max-width: 960px) { .layout { grid-template-columns: 1fr; height: auto; } }
+    .stage-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      display: flex; flex-direction: column; overflow: hidden; min-height: 460px;
+    }
+    .stage-bar {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+      padding: 8px 12px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; font-size: 12px;
+    }
+    .canvas-wrap { position: relative; flex: 1; background: #cbd5e1; overflow: hidden; cursor: grab; }
+    .canvas-wrap:active { cursor: grabbing; }
+    canvas { width: 100%; height: 100%; display: block; }
+    .hud {
+      position: absolute; left: 10px; top: 10px; background: rgba(15,23,42,0.82); color: #f8fafc;
+      padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.5; pointer-events: none; white-space: pre-line;
+    }
+    .panel {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+    }
+    .box { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; background: #f8fafc; }
+    .box h3 { margin: 0 0 8px 0; font-size: 13px; color: var(--ink); }
+    .banner { padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.45; }
+    .banner.warn { background: var(--warn-bg); color: var(--warn-ink); border: 1px solid #fcd34d; }
+    .banner.ok { background: var(--ok-bg); color: var(--ok-ink); border: 1px solid #86efac; }
+    .banner.info { background: #e0f2fe; color: #075985; border: 1px solid #7dd3fc; }
+    .btn {
+      padding: 6px 10px; border-radius: 7px; border: 1px solid var(--border); background: #fff;
+      color: var(--ink); font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .btn:hover { background: #f1f5f9; }
+    .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .btn.primary:hover { background: #115e59; }
+    .btn.accent { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.sm { padding: 3px 7px; font-size: 11px; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .ctrl-group { margin-bottom: 8px; }
+    .ctrl-hdr { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    input[type="range"] { width: 100%; }
+    .cand-list { display: flex; flex-direction: column; gap: 6px; }
+    .cand-btn {
+      text-align: left; padding: 6px 8px; border-radius: 7px; border: 1px solid #cbd5e1;
+      background: #fff; cursor: pointer; font-size: 11.5px; line-height: 1.4;
+    }
+    .cand-btn.active { border-color: var(--accent); background: #e0f2fe; }
+    details summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>🗺️ CAD-SLAM 刚体拟合与对齐工作台</h1>
+      <div id="hdr-meta" class="hdr-meta">正在初始化地图与默认 CAD...</div>
+    </div>
+    <div class="row">
+      <button class="btn" onclick="window.location.href='/'">跳过（返回主页）</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <section class="stage-card">
+      <div class="stage-bar">
+        <div class="row">
+          <span class="mono" id="map-badge">SLAM: -</span>
+          <span class="mono" id="cad-badge">CAD: default</span>
+        </div>
+        <div class="row">
+          <label><input type="checkbox" id="chk-show-keepout" checked /> 禁行区(青)</label>
+          <label><input type="checkbox" id="chk-show-markings" checked /> 车道线(橙)</label>
+          <label>透明度 <input type="range" id="rng-alpha" min="0.15" max="1" step="0.05" value="0.72" style="width:70px;vertical-align:middle;" /></label>
+          <button class="btn sm" onclick="resetView()">重置视角</button>
+        </div>
+      </div>
+      <div class="canvas-wrap" id="canvas-wrap">
+        <canvas id="fit-canvas"></canvas>
+        <div class="hud mono" id="fit-hud">等待加载...</div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <div id="hint-banner" class="banner info">正在自动加载新地图与默认 CAD，并执行刚体初拟合...</div>
+
+      <div class="box">
+        <h3>1. 刚体变换微调（默认锁定 scale = 1.0）</h3>
+        <div class="ctrl-group">
+          <div class="ctrl-hdr"><span>ΔX (m)</span><b class="mono" id="val-dx">0.000</b></div>
+          <input id="sl-dx" type="range" min="-8" max="8" step="0.01" value="0" />
+          <div class="row" style="margin-top:4px;">
+            <button class="btn sm" onclick="nudge('dx', -0.05)">-5cm</button>
+            <button class="btn sm" onclick="nudge('dx', -0.01)">-1cm</button>
+            <button class="btn sm" onclick="nudge('dx', 0.01)">+1cm</button>
+            <button class="btn sm" onclick="nudge('dx', 0.05)">+5cm</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <div class="ctrl-hdr"><span>ΔY (m)</span><b class="mono" id="val-dy">0.000</b></div>
+          <input id="sl-dy" type="range" min="-8" max="8" step="0.01" value="0" />
+          <div class="row" style="margin-top:4px;">
+            <button class="btn sm" onclick="nudge('dy', -0.05)">-5cm</button>
+            <button class="btn sm" onclick="nudge('dy', -0.01)">-1cm</button>
+            <button class="btn sm" onclick="nudge('dy', 0.01)">+1cm</button>
+            <button class="btn sm" onclick="nudge('dy', 0.05)">+5cm</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <div class="ctrl-hdr"><span>ΔYaw (°)</span><b class="mono" id="val-yaw">0.00</b></div>
+          <input id="sl-yaw" type="range" min="-180" max="180" step="0.2" value="0" />
+          <div class="row" style="margin-top:4px;">
+            <button class="btn sm" onclick="nudge('yaw', -5)">-5°</button>
+            <button class="btn sm" onclick="nudge('yaw', -0.5)">-0.5°</button>
+            <button class="btn sm" onclick="nudge('yaw', 0.5)">+0.5°</button>
+            <button class="btn sm" onclick="nudge('yaw', 5)">+5°</button>
+          </div>
+        </div>
+        <div class="row" style="margin-top:8px;">
+          <button class="btn accent" onclick="flip180()">🔄 一键翻转 180°</button>
+          <button class="btn" id="btn-autofit" onclick="runAutofit()">✨ 重新自动拟合</button>
+        </div>
+      </div>
+
+      <div class="box">
+        <h3>2. 自动拟合候选解切换</h3>
+        <div id="cand-list" class="cand-list">
+          <div style="font-size:12px;color:#64748b;">尚无候选解</div>
+        </div>
+      </div>
+
+      <div class="box">
+        <h3>3. 确认保存对齐</h3>
+        <div class="row">
+          <button class="btn primary" id="btn-save-align" style="flex:1;" onclick="confirmSaveAlignment()">✅ 确认并保存对齐</button>
+          <button class="btn" onclick="window.location.href='/'">跳过（返回主页）</button>
+        </div>
+        <div id="save-result" style="margin-top:6px;font-size:11.5px;color:#334155;"></div>
+      </div>
+
+      <div class="box">
+        <details>
+          <summary>高级选项：手动导入 CAD / 解锁比例</summary>
+          <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+            <label><input type="checkbox" id="chk-unlock-scale" /> 解锁手动缩放（默认锁定 1.0 防拉歪）</label>
+            <div class="row">
+              <span>Scale</span>
+              <input id="sl-scale" type="range" min="0.8" max="1.2" step="0.005" value="1.0" disabled style="flex:1;" />
+              <b class="mono" id="val-scale">1.000</b>
+            </div>
+            <hr style="border:none;border-top:1px solid #e2e8f0;margin:2px 0;" />
+            <div><b>手动导入/更换 CAD 图层（兜底）</b></div>
+            <div class="row">
+              <input id="file-cad" type="file" accept=".pgm,.png,image/png" style="font-size:11px;max-width:210px;" />
+              <label>res <input id="inp-cad-res" type="number" step="0.005" value="0.02" style="width:62px;" /></label>
+            </div>
+            <button class="btn sm" onclick="uploadCustomCad()">📂 上传并切换 CAD</button>
+          </div>
+        </details>
+      </div>
+    </aside>
+  </div>
+
+  <script src="/static/js/cad_fit.js"></script>
+</body>
+</html>
