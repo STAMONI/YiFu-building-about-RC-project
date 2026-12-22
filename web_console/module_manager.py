@@ -46,15 +46,16 @@ class ModuleManager:
         self._status_cache = None
         self._status_cache_ts = 0.0
         self.slam_mode: str = (
-            "ekf_fusion" if self._find_pids(["fusion_slam.launch.py",
-                    "scripts/start_fusion_slam.sh", "ekf_node"]) else ("rgbd_fusion" if self._find_pids(["fusion_rtabmap.launch.py", "start_fusion_mapping.sh"]) else "normal")
+            "rgbd_fusion" if self._find_pids(["fusion_rtabmap.launch.py", "start_fusion_mapping.sh"]) else "ekf_fusion"
         )
         self.specs = {
             "slam": {
                 "label": "2D 雷达建图 (SLAM)",
-                "desc": "LD06 + rf2o + slam_toolbox",
-                "cmd": [str(root_dir / "slam_mapping/scripts/start_mapping.sh"), "mapping"],
+                "desc": "LD06 + 支架滤波 + IMU EKF + slam_toolbox",
+                "cmd": [str(Path(__file__).resolve().parent.parent / "scripts/start_stable_mapping.sh"), "--fg"],
                 "check_patterns": [
+                    "scripts/start_stable_mapping.sh",
+                    "stable_mapping.launch.py",
                     "slam_mapping/scripts/start_mapping.sh",
                     "slam_mapping/scripts/start_fusion_mapping.sh",
                     "scripts/start_fusion_slam.sh",
@@ -66,16 +67,30 @@ class ModuleManager:
                     "fusion_rtabmap.launch.py",
                 ],
                 "kill_patterns": [
+                    "scripts/start_stable_mapping.sh",
+                    "stable_mapping.launch.py",
                     "slam_mapping/scripts/start_mapping.sh",
                     "slam_mapping/scripts/start_fusion_mapping.sh",
                     "scripts/start_fusion_slam.sh",
                     "fusion_slam.launch.py",
+                    "sensors_and_tf.launch.py",
+                    "ld06_slam.launch.py",
                     "ekf_node",
                     "c63a_imu_node.py",
                     "sensors/ld06/scripts/ros_scan_node.py",
                     "slam_mapping/scripts/scan_adapter.py",
                     "rf2o_laser_odometry_node",
                     "async_slam_toolbox_node",
+                    "imu_scan_localizer.py",
+                    "scan_to_map_snap.py",
+                    "global_scan_match_init.py",
+                    "__node:=map_server",
+                    "__node:=amcl",
+                    "lifecycle_manager_localization",
+                    "static_tf_laser",
+                    "static_tf_imu",
+                    "static_tf_camera",
+                    "foxglove_bridge",
                     "rtabmap_slam",
                     "astra_camera_node",
                     "fusion_rtabmap.launch.py",
@@ -202,7 +217,7 @@ class ModuleManager:
         return lines[-1][-140:] if lines else ""
 
     def _is_fusion_running(self) -> bool:
-        return bool(self._find_pids(["astra_camera_node", "fusion_rtabmap.launch.py", "start_fusion_mapping.sh", "fusion_slam.launch.py", "start_fusion_slam.sh"]))
+        return bool(self._find_pids(["astra_camera_node", "fusion_rtabmap.launch.py", "start_fusion_mapping.sh", "fusion_slam.launch.py", "start_fusion_slam.sh", "stable_mapping.launch.py", "start_stable_mapping.sh"]))
 
     def preflight_check(self, name: str) -> tuple[str, str]:
         if name == "slam":
@@ -307,7 +322,7 @@ class ModuleManager:
             if name == "slam" and running:
                 if self._find_pids(["mode:=localization", "/opt/ros/humble/lib/nav2_amcl/amcl"]):
                     self.slam_mode = "localization"
-                elif self._find_pids(["fusion_slam.launch.py", "scripts/start_fusion_slam.sh", "ekf_node"]):
+                elif self._find_pids(["stable_mapping.launch.py", "scripts/start_stable_mapping.sh", "fusion_slam.launch.py", "scripts/start_fusion_slam.sh", "ekf_node"]):
                     self.slam_mode = "ekf_fusion"
                 elif self._find_pids(["fusion_rtabmap.launch.py", "start_fusion_mapping.sh"]):
                     self.slam_mode = "rgbd_fusion"
@@ -395,7 +410,7 @@ class ModuleManager:
         self.last_errors.pop(name, None)
         run_cmd = list(spec["cmd"])
         if name == "slam" and self.slam_mode == "ekf_fusion":
-            run_cmd = [str(self.root / "scripts/start_fusion_slam.sh")]
+            run_cmd = [str(Path(__file__).resolve().parent.parent / "scripts/start_stable_mapping.sh"), "--fg"]
         elif name == "slam" and self.slam_mode == "rgbd_fusion":
             run_cmd = [str(self.root / "slam_mapping/scripts/start_fusion_mapping.sh")]
             # Only switch Orbbec YOLO to ros_topic; CAM1 CSI keeps running uninterrupted!
@@ -449,7 +464,51 @@ class ModuleManager:
             return {"ok": False, "error": f"未知模块: {name}"}
         self.last_errors.pop(name, None)
         if spec["kill_patterns"]:
-            combined = "|".join(spec["kill_patterns"])
-            subprocess.run(["pkill", "-f", "--", combined], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            import os as _os, signal as _signal
+            protect = ("web_console/server.py", "web_console/expo_server.py", "scan_bracket_filter_node.py")
+            my_pid = _os.getpid()
+            def _find_kill_pids():
+                hits = []
+                for ent in _os.scandir("/proc"):
+                    if not ent.name.isdigit():
+                        continue
+                    pid = int(ent.name)
+                    if pid == my_pid:
+                        continue
+                    try:
+                        cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+                    except Exception:
+                        continue
+                    if not cmd.strip() or any(p in cmd for p in protect):
+                        continue
+                    if any(pat in cmd for pat in spec["kill_patterns"]):
+                        hits.append(pid)
+                return hits
+            pids = _find_kill_pids()
+            for pid in pids:
+                try:
+                    _os.kill(pid, _signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            deadline = time.monotonic() + (2.5 if name == "slam" else 0.8)
+            while time.monotonic() < deadline:
+                if not _find_kill_pids():
+                    break
+                time.sleep(0.15)
+            rem = _find_kill_pids()
+            for pid in rem:
+                try:
+                    _os.kill(pid, _signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if rem:
+                time.sleep(0.25)
+            if name == "slam":
+                real_dev = _os.path.realpath(LD06_PORT) if _os.path.exists(LD06_PORT) else "/dev/ttyUSB0"
+                for _ in range(12):
+                    r_fu = subprocess.run(["fuser", "-s", real_dev], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    if r_fu.returncode != 0:
+                        break
+                    time.sleep(0.15)
         time.sleep(0.20)
         return {"ok": True, "modules": self.get_all_status(force=True)}

@@ -592,9 +592,76 @@ def test_6_anti_180_ambiguity_and_multiframe_voting() -> dict:
     }
 
 
+def test_7_v501_patches() -> dict:
+    """7. v5.0.1 patches: single-thread BLAS, imu_frozen bias freeze & widened yaw, cv_damped, wheel_ref_to_base_x."""
+    import os
+
+    assert os.environ.get("OMP_NUM_THREADS") == "1" and os.environ.get("OPENBLAS_NUM_THREADS") == "1"
+    rng = np.random.default_rng(501)
+    grid, res, ox, oy = build_room_map(add_asymmetric_pillar=True)
+    bounds = room_inner_bounds(grid, res, ox, oy)
+    pboxes = pillar_world_boxes(res, ox, oy)
+
+    # (A) imu_frozen: learn bias=0.02, then feed dead I:0 stream (gz=0.0, acc_norm=0.0) while car turns at 90 deg/s!
+    cfg = load_config_v5(overrides={"imu": {"gyro_bias_init": 0.020}})
+    core = LocalizerCoreV5(cfg)
+    core.set_map(grid, res, ox, oy)
+    w_turn = math.radians(90.0)  # 9 deg per 100ms scan -> needs widened +-20 deg window when imu_frozen!
+    v_move = 0.40
+
+    def true_pose(t: float) -> tuple[float, float, float]:
+        x0, y0 = -0.6, -0.5
+        yaw = w_turn * t
+        return (
+            x0 + (v_move / w_turn) * math.sin(yaw),
+            y0 + (v_move / w_turn) * (1.0 - math.cos(yaw)),
+            wrap_angle(yaw),
+        )
+
+    core.set_pose(*true_pose(0.0))
+    t_imu = 0.0
+    errs = []
+    for step_i in range(10):
+        t_s = step_i * 0.10
+        t_e = t_s + 0.10
+        while t_imu < t_e - 1e-9:
+            t_imu = round(t_imu + 0.02, 4)
+            # Dead IMU (acc_norm=0.0, gz=0.0) AND no wheel odom (wheel_stale=True -> cv_damped active!)
+            core.update_imu(t_imu, 0.0, acc_norm_mps2=0.0)
+        sc = simulate_moving_scan(true_pose, t_s, -0.10, 0.0, bounds, rng, noise_std_m=0.004, pillar_boxes=pboxes)
+        rf = core.process_scan(sc, ANGLE_MIN, ANGLE_INC, t_s, SCAN_TIME, TIME_INC)
+        # Without working IMU to deskew 100ms rolling shutter, scan measures mid-shutter (t_s + 0.05s) pose
+        xt, yt, _ = true_pose(t_s + 0.05)
+        errs.append(math.hypot(rf.x - xt, rf.y - yt) * 100.0)
+
+    assert core.gyro.imu_frozen, "Expected imu_frozen=True on dead acc_norm=0.0 stream"
+    assert abs(core.gyro.bias_z - 0.020) < 1e-6, f"Bias was corrupted during imu_frozen: {core.gyro.bias_z}"
+    assert max(errs) < 6.5 and float(np.mean(errs)) < 4.8, (
+        f"Turn tracking failed under imu_frozen + wheel_stale: max_err={max(errs)}cm"
+    )
+    assert core.cv_vx > 0.20, f"cv_damped failed to estimate forward velocity when wheel_stale: cv_vx={core.cv_vx}"
+
+    # (B) wheel_ref_to_base_x lateral coupling check
+    core_rb = LocalizerCoreV5(load_config_v5(overrides={"wheel_and_deskew": {"wheel_ref_to_base_x": 0.13}}))
+    core_rb.update_wheel(0.0, 0.0)
+    core_rb.update_imu(0.0, 0.0, acc_norm_mps2=9.81)
+    core_rb.update_wheel(0.10, 0.0)
+    core_rb.update_imu(0.10, 1.0 / 0.9815, acc_norm_mps2=9.81)  # omega_cal = 1.0 rad/s, dt = 0.10 s
+    assert core_rb.odom.y > 0.010, f"wheel_ref_to_base_x lateral displacement missing: y={core_rb.odom.y}"
+
+    return {
+        "blas_single_thread": True,
+        "imu_frozen_detected": core.gyro.imu_frozen,
+        "frozen_bias_preserved": round(core.gyro.bias_z, 4),
+        "dead_imu_no_wheel_turn_max_err_cm": round(float(max(errs)), 2),
+        "cv_damped_est_vx_mps": round(core.cv_vx, 3),
+        "wheel_ref_lateral_coupling_m": round(core_rb.odom.y, 4),
+    }
+
+
 def main() -> None:
     print("=" * 74)
-    print("VoxGuard Localizer v5.0 — Offline Quantitative Verification Suite (6 Tests)")
+    print("VoxGuard Localizer v5.0.1 — Offline Quantitative Verification Suite (7 Tests)")
     print("=" * 74)
     t0 = time.perf_counter()
 
@@ -605,6 +672,7 @@ def main() -> None:
         ("Test 4: Flat-Wall Degeneracy Eigen-Projection", test_4_flat_wall_degeneracy_projection),
         ("Test 5: 30% North Breach + Chair Clutter + Latency (<15ms)", test_5_north_breach_30pct_and_clutter_and_speed),
         ("Test 6: Anti-180 Bimodal AMBIGUOUS Gate & 4-Frame Jump Voting", test_6_anti_180_ambiguity_and_multiframe_voting),
+        ("Test 7: v5.0.1 Patches (BLAS=1, imu_frozen, cv_damped, wheel_ref_x)", test_7_v501_patches),
     ]
 
     all_ok = True
@@ -623,7 +691,7 @@ def main() -> None:
 
     total_s = time.perf_counter() - t0
     print("\n" + "=" * 74)
-    print(f"ALL 6 OFFLINE TESTS PASSED ({total_s:.2f} s total)")
+    print(f"ALL 7 OFFLINE TESTS PASSED ({total_s:.2f} s total)")
     print("=" * 74)
     if not all_ok:
         sys.exit(1)

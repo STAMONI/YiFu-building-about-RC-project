@@ -12,6 +12,12 @@
 
 ### 做出了什么新东西
 82. **建立「工位远程开发日志 + 现场实车测试日志」双日志常驻同步机制（12-19）**：将历史工程进展与最新周期完整归档至 `~/VoxGuard/CHANGELOG.md`（每次开发随时同步更新），并新建 `~/VoxGuard/FIELD_TEST_LOG.md` 专门管理需在实车旁执行的安全确认、传感器标定、新图采集与实车跑圈验收清单，支持工位远程编码与现场集中测试高效衔接。
+83. **完成稳定采图启动链改造与实机验证（12-22）**：
+    - 查明此前建图不稳定的 4 项根因：`start_fusion_slam.sh` 释放串口误打旧端口 `:8080` 导致 `c63a_imu_node.py` 与 `:18080 server.py` 争抢 `/dev/ttyACM0`；`stop_module("slam")` 漏杀旧定位/静态 TF 进程且未等待 `/dev/ttyUSB0` 释放；默认 `slam_mode` 分裂；缺少存图非空校验。
+    - 新增 `scripts/stable_mapping.launch.py` 与 `scripts/start_stable_mapping.sh`（严禁改动 `jetson_robot_ws`）：串联 `LD06 (/scan_raw) -> scan_bracket_filter_node.py (/scan) -> scan_adapter.py (/scan_slam)`、复用 `:18080` `/imu/data`（零 `/dev/ttyACM0` 冲突）、显式对齐实车雷达外参 `base_link -> laser_frame = (-0.10, 0.0, 0.14)`、保证 `rf2o (publish_tf=False)` + `EKF (odom->base_link)` + `slam_toolbox (map->odom)` TF 唯一。
+    - 备份并加固 `web_console/module_manager.py`（`module_manager_bak_slam.py`）与 `web_console/server.py`（`server_bak_slam.py`）：`save_map` 增加有效栅格拦截、时间戳防覆盖 `map_20261210_152729` 并返回占据/空闲栅格数、分辨率与米制尺寸。
+    - 现场实测（12V 通电后 `voltage_v = 11.13–11.21 V`、`imu_valid = true`、`Acc Z ≈ 9.91–9.92 m/s²`）：`/scan_raw 9.99 Hz`、`/scan ~10 Hz`、`/scan_slam 9.99 Hz`、`/imu/data 39.96 Hz`、`/odometry/filtered 18.73 Hz`、`/map 1.0–1.25 Hz`，无 blocking topics 与串口冲突。
+84. **同步本地定位器 v5.0 增量改进、用户级 systemd 自启核验与 `AGENTS.md` 交接卡（12-22）**：保留 `scripts/imu_scan_localizer_v4_bak.py` 只读备份，同步 `localization/scan_matcher_v5.py`、`scripts/imu_scan_localizer.py`、`config/localizer_v5.yaml`、`eval/test_localizer_v5.py` 最新实现；核验 `Linger=yes` 与用户级 `voxguard-legacy-backend.service`（`:18080`）/`voxguard-expo-frontend.service`（`:8080/:8081`）双服务自启运行；新建根目录 `AGENTS.md` 供 Codex 与协作智能体只读同步现状。
 
 ---
 

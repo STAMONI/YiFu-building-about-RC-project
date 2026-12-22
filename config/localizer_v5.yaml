@@ -45,11 +45,18 @@ imu:
   stationary_hold_s: 0.50            # Must hold stationary > 0.5 s before updating bias_z
   deadband_radps: 0.005              # Post-bias deadband for stationary jitter suppression
   imu_timeout_s: 0.50
+  imu_frozen_frames: 25              # >=25 consecutive exact-zero/stuck frames (0.5s @ 50Hz) -> imu_frozen=true
+  imu_min_acc_norm_mps2: 1.5         # |acc| < 1.5 m/s^2 (e.g. I:0 all-zero frame) immediately flags imu_frozen
 
 # 2. Wheel encoder odometry + RK2 midpoint pre-integration + 100 ms scan deskew
 wheel_and_deskew:
   wheel_scale: 1.0
-  wheel_timeout_s: 0.25              # Degrades gracefully to IMU-only (wheel_stale: true)
+  wheel_ref_to_base_x: 0.0           # Longitudinal offset from rear wheel ref to base_link (+m); induces v_lat = omega * L_rb
+  wheel_timeout_s: 0.25              # Degrades gracefully to IMU + cv_damped (wheel_stale: true)
+  cv_damped_enabled: true            # Damped constant-velocity fallback when wheel_stale is true
+  cv_damping: 0.85                   # Per-frame decay factor across degenerate/unobserved frames
+  cv_alpha: 0.55                     # EMA blend factor from scan-matched body displacement
+  cv_max_speed_mps: 1.50             # Safety clamp on estimated cv_damped velocity
   odom_buffer_duration_s: 0.65       # Ring buffer window (>= 0.5 s) for per-ray deskew
   deskew_enabled: true
   scan_stamp_is_end: false           # ros_scan_node.py stamps header.stamp at scan START
@@ -79,7 +86,7 @@ map_solver:
   sigma_lat_turn_gain: 0.080         # Scales lateral std with |v * omega| during sharp turns
   sigma_lat_stale_m: 0.055           # Lateral std when wheel odom is stale
   sigma_yaw_imu_rad: 0.028           # ~1.6 deg tight IMU heading prior
-  sigma_yaw_no_imu_rad: 0.140        # ~8.0 deg fallback if IMU offline
+  sigma_yaw_no_imu_rad: 0.350        # ~20.0 deg relaxed prior when IMU offline or imu_frozen
   # Slip detection thresholds:
   slip_omega_thresh_radps: 1.15      # Sharp turn rate threshold (~66 deg/s)
   slip_accel_thresh_mps2: 1.80       # Sudden wheel acceleration jump
@@ -118,13 +125,15 @@ recovery:
   stage1_xy_slip_m: 0.30
   stage1_xy_step_m: 0.03
   stage1_yaw_deg: 10.0
-  stage1_yaw_step_deg: 2.5
+  stage1_yaw_frozen_deg: 20.0        # Widened Stage-1 yaw search when imu_frozen or IMU offline
+  stage1_yaw_step_deg: 3.33
   max_step_margin_m: 0.12            # Clamp single-frame step to |v_cal * dt| + 0.12 m
-  # Stage 2: Single-frame wide catch-up (heading still locked to +-15 deg!)
+  # Stage 2: Single-frame wide catch-up (heading still locked!)
   stage2_trigger_hit_rate: 0.52
   stage2_xy_m: 0.55
   stage2_xy_step_m: 0.055
   stage2_yaw_deg: 15.0
+  stage2_yaw_frozen_deg: 28.0        # Widened Stage-2 yaw search when imu_frozen or IMU offline
   stage2_yaw_step_deg: 3.0
   # Stage 3: Lost-lock local rescue (4 consecutive poor scans -> +-1.2 m x +-25 deg, NO 360 flip!)
   stage3_poor_streak: 4

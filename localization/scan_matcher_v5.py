@@ -21,6 +21,18 @@ Implements:
 
 from __future__ import annotations
 
+import os
+
+# v5.0.1: Enforce single-threaded BLAS/OpenMP to eliminate multi-core contention spikes on Jetson Orin
+for _blas_var in (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+):
+    os.environ.setdefault(_blas_var, "1")
+
 from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -33,6 +45,10 @@ import numpy as np
 
 try:
     import cv2  # type: ignore
+    try:
+        cv2.setNumThreads(1)
+    except Exception:
+        pass
 except ImportError:
     cv2 = None
 
@@ -72,10 +88,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "stationary_hold_s": 0.50,
         "deadband_radps": 0.005,
         "imu_timeout_s": 0.50,
+        "imu_frozen_frames": 25,
+        "imu_min_acc_norm_mps2": 1.5,
     },
     "wheel_and_deskew": {
         "wheel_scale": 1.0,
+        "wheel_ref_to_base_x": 0.0,
         "wheel_timeout_s": 0.25,
+        "cv_damped_enabled": True,
+        "cv_damping": 0.85,
+        "cv_alpha": 0.55,
+        "cv_max_speed_mps": 1.50,
         "odom_buffer_duration_s": 0.65,
         "deskew_enabled": True,
         "scan_stamp_is_end": False,
@@ -102,7 +125,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "sigma_lat_turn_gain": 0.080,
         "sigma_lat_stale_m": 0.055,
         "sigma_yaw_imu_rad": 0.028,
-        "sigma_yaw_no_imu_rad": 0.140,
+        "sigma_yaw_no_imu_rad": 0.350,
         "slip_omega_thresh_radps": 1.15,
         "slip_accel_thresh_mps2": 1.80,
         "slip_cmd_omega_err_radps": 0.55,
@@ -133,12 +156,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "stage1_xy_slip_m": 0.30,
         "stage1_xy_step_m": 0.03,
         "stage1_yaw_deg": 10.0,
-        "stage1_yaw_step_deg": 2.5,
+        "stage1_yaw_frozen_deg": 20.0,
+        "stage1_yaw_step_deg": 3.33,
         "max_step_margin_m": 0.12,
         "stage2_trigger_hit_rate": 0.52,
         "stage2_xy_m": 0.55,
         "stage2_xy_step_m": 0.055,
         "stage2_yaw_deg": 15.0,
+        "stage2_yaw_frozen_deg": 28.0,
         "stage2_yaw_step_deg": 3.0,
         "stage3_poor_streak": 4,
         "stage3_xy_m": 1.20,
@@ -255,13 +280,44 @@ class GyroCalibrator:
         self.w_thresh = float(imu_cfg.get("stationary_w_thresh_radps", 0.03))
         self.hold_s = float(imu_cfg.get("stationary_hold_s", 0.50))
         self.deadband = float(imu_cfg.get("deadband_radps", 0.005))
+        self.frozen_thresh = max(5, int(imu_cfg.get("imu_frozen_frames", 25)))
+        self.min_acc_norm = float(imu_cfg.get("imu_min_acc_norm_mps2", 1.5))
         self._stat_since: float | None = None
         self.is_stationary = False
+        self._prev_raw: float | None = None
+        self._zero_streak = 0
+        self.imu_frozen = False
 
-    def step(self, t_mono: float, omega_raw_z: float, v_mps: float = 0.0, wheel_fresh: bool = False) -> float:
+    def step(
+        self,
+        t_mono: float,
+        omega_raw_z: float,
+        v_mps: float = 0.0,
+        wheel_fresh: bool = False,
+        acc_norm_mps2: float | None = None,
+    ) -> float:
         raw = float(omega_raw_z) * self.gz_sign
         if not math.isfinite(raw):
             return 0.0
+
+        # v5.0.1: Detect frozen / uninitialized IMU (e.g. C63A I:0 all-zero stream or stuck register)
+        acc_dead = (acc_norm_mps2 is not None) and math.isfinite(acc_norm_mps2) and (acc_norm_mps2 < self.min_acc_norm)
+        exact_stuck = abs(raw) < 1e-9 and (self._prev_raw is not None and abs(raw - self._prev_raw) < 1e-9)
+        self._prev_raw = raw
+        if acc_dead:
+            self._zero_streak = self.frozen_thresh
+        elif exact_stuck:
+            self._zero_streak += 1
+        else:
+            self._zero_streak = 0
+        self.imu_frozen = self._zero_streak >= self.frozen_thresh
+
+        if self.imu_frozen:
+            # Pause bias updates so fake 0.000 does not corrupt learned bias_z
+            self._stat_since = None
+            self.is_stationary = False
+            return 0.0
+
         v_ok = (abs(v_mps) < self.v_thresh) if wheel_fresh else (abs(v_mps) < self.v_thresh)
         w_ok = abs(raw - self.bias_z) < self.w_thresh
         if v_ok and w_ok:
@@ -287,6 +343,7 @@ class OdomPreintegrator:
 
     def __init__(self, wd_cfg: dict[str, Any], ext_cfg: dict[str, Any]):
         self.wheel_scale = float(wd_cfg.get("wheel_scale", 1.0))
+        self.wheel_ref_to_base_x = float(wd_cfg.get("wheel_ref_to_base_x", 0.0))
         self.wheel_timeout_s = float(wd_cfg.get("wheel_timeout_s", 0.25))
         self.buf_dur_s = max(0.55, float(wd_cfg.get("odom_buffer_duration_s", 0.65)))
         self.deskew_enabled = bool(wd_cfg.get("deskew_enabled", True))
@@ -348,8 +405,11 @@ class OdomPreintegrator:
             if 1e-5 <= dt <= 0.30:
                 d_yaw = self.omega_cal * dt
                 yaw_mid = self.yaw + 0.5 * d_yaw
-                self.x += v_eff * dt * math.cos(yaw_mid)
-                self.y += v_eff * dt * math.sin(yaw_mid)
+                # v5.0.1: Rigid-body lateral velocity at base_link induced by rear-axle offset wheel_ref_to_base_x
+                v_lat = (self.omega_cal * self.wheel_ref_to_base_x) if w_fresh else 0.0
+                cm, sm = math.cos(yaw_mid), math.sin(yaw_mid)
+                self.x += (v_eff * cm - v_lat * sm) * dt
+                self.y += (v_eff * sm + v_lat * cm) * dt
                 self.yaw = wrap_angle(self.yaw + d_yaw)
                 self._yaw_unwrapped += d_yaw
         self.last_t = t_mono
@@ -523,6 +583,7 @@ class MapFieldV5:
         sc_c = np.maximum(np.exp(-0.5 * (self.dist_m / self.sigma_coarse) ** 2), self.floor_val).astype(np.float32)
         sc_c[~self.is_known] = self.floor_val
         self.score_coarse = sc_c
+        self.score_coarse_pad = np.pad(sc_c, ((0, 1), (0, 1)), constant_values=self.floor_val)
 
         # Manual & online wall-penetration weight mask (1.0 = solid confirmed wall, 0.0/0.15 = breached/ignored)
         self.wall_pen_weight = np.where(self.dist_m <= 0.045, 1.0, 0.0).astype(np.float32)
@@ -630,16 +691,17 @@ class MapFieldV5:
             9.9,
         )
 
-        # Rays that actually hit an intact wall increment wall_obs_cnt
+        # Rays that actually hit an intact wall increment wall_obs_cnt (fast bincount instead of slow np.add.at)
         hit_mask = ep_inb & (ep_dist <= 0.08)
         if np.any(hit_mask):
-            np.add.at(self.wall_obs_cnt, (ep_gy[hit_mask], ep_gx[hit_mask]), 1)
+            flat_hit = ep_gy[hit_mask] * self.w + ep_gx[hit_mask]
+            self.wall_obs_cnt.ravel()[:] += np.bincount(flat_hit, minlength=self.h * self.w).astype(np.int32)
 
         # Rays whose endpoint goes far past walls (ep_dist > 0.25m or OOB): check intermediate crossings
         far_idx = np.where(ep_dist > 0.25)[0]
         if len(far_idx) == 0:
             return
-        fracs = np.linspace(0.25, 0.90, 10, dtype=np.float32)[:, None]
+        fracs = np.linspace(0.25, 0.90, 8, dtype=np.float32)[:, None]
         sx = lx0 + fracs * (px[far_idx][None, :] - lx0)
         sy = ly0 + fracs * (py[far_idx][None, :] - ly0)
         sgx = np.rint((sx - self.ox) * self.inv_res).astype(np.int32)
@@ -650,15 +712,17 @@ class MapFieldV5:
         crossed = sinb & (self.dist_m[sgyc, sgxc] <= 0.045)
         if np.any(crossed):
             cy, cx = sgyc[crossed], sgxc[crossed]
-            np.add.at(self.wall_obs_cnt, (cy, cx), 1)
-            np.add.at(self.wall_pen_cnt, (cy, cx), 1)
-            obs = self.wall_obs_cnt[cy, cx]
-            ratio = self.wall_pen_cnt[cy, cx] / np.maximum(obs, 1)
-            breach = (obs >= self.pen_min_obs) & (ratio > self.pen_ratio_thresh)
-            if np.any(breach):
-                self.wall_pen_weight[cy[breach], cx[breach]] = np.minimum(
-                    self.wall_pen_weight[cy[breach], cx[breach]], self.pen_downweight
-                )
+            flat_c = cy * self.w + cx
+            bc = np.bincount(flat_c, minlength=self.h * self.w).astype(np.int32)
+            self.wall_obs_cnt.ravel()[:] += bc
+            self.wall_pen_cnt.ravel()[:] += bc
+            u_idx = np.unique(flat_c)
+            obs = self.wall_obs_cnt.ravel()[u_idx]
+            ratio = self.wall_pen_cnt.ravel()[u_idx] / np.maximum(obs, 1)
+            breach_u = u_idx[(obs >= self.pen_min_obs) & (ratio > self.pen_ratio_thresh)]
+            if len(breach_u) > 0:
+                wp_flat = self.wall_pen_weight.ravel()
+                wp_flat[breach_u] = np.minimum(wp_flat[breach_u], self.pen_downweight)
 
 
 def filter_and_balance_rays(
@@ -708,23 +772,29 @@ def filter_and_balance_rays(
             rx = rx[keep_cluster]
             ry = ry[keep_cluster]
 
-    # 2. Sector quota balancing (16 sectors x max_pts_per_sector)
+    # 2. Fast vectorized sector quota balancing (16 sectors x max_pts_per_sector)
     num_sec = max(4, int(rf_cfg.get("num_sectors", 16)))
     quota = max(4, int(rf_cfg.get("max_pts_per_sector", 12)))
-    ang = np.arctan2(ry, rx)  # [-pi, pi]
-    sec_ids = np.clip(((ang + math.pi) / (2.0 * math.pi) * num_sec).astype(np.int32), 0, num_sec - 1)
+    ang = np.arctan2(ry, rx)
+    sec_ids = np.clip(((ang + math.pi) * (num_sec / (2.0 * math.pi))).astype(np.int32), 0, num_sec - 1)
+    order = np.argsort(sec_ids, kind="mergesort")
+    sorted_sec = sec_ids[order]
+    counts = np.bincount(sorted_sec, minlength=num_sec)
+    offsets = np.zeros(num_sec + 1, dtype=np.int32)
+    np.cumsum(counts, out=offsets[1:])
 
     chosen_idx = []
     for s in range(num_sec):
-        idx_s = np.where(sec_ids == s)[0]
-        cnt = len(idx_s)
+        cnt = int(counts[s])
         if cnt == 0:
             continue
+        base_i = int(offsets[s])
         if cnt <= quota:
-            chosen_idx.append(idx_s)
+            chosen_idx.append(order[base_i : base_i + cnt])
         else:
-            pick = np.linspace(0, cnt - 1, quota, dtype=np.int32)
-            chosen_idx.append(idx_s[pick])
+            step_q = cnt / float(quota)
+            pick = base_i + (np.arange(quota, dtype=np.float32) * step_q).astype(np.int32)
+            chosen_idx.append(order[pick])
 
     if not chosen_idx:
         w = np.ones(len(bx), dtype=np.float32)
@@ -759,6 +829,8 @@ class FrameResultV5:
     degenerate_flag: bool = False
     slip_flag: bool = False
     wheel_stale: bool = True
+    imu_frozen: bool = False
+    cv_vx_mps: float = 0.0
     ambiguous_flag: bool = False
     stage: int = 1
     pending_jump_votes: int = 0
@@ -785,6 +857,9 @@ class LocalizerCoreV5:
         self.t_map_odom: tuple[float, float, float] = (0.0, 0.0, 0.0)
         self._prev_scan_odom: tuple[float, float, float] | None = None
         self._prev_scan_t: float | None = None
+        self._prev_committed_pose: tuple[float, float, float] | None = None
+        self.cv_vx: float = 0.0
+        self.cv_omega: float = 0.0
 
         self.omega_cmd: float | None = None
         self.last_cmd_t: float | None = None
@@ -813,6 +888,9 @@ class LocalizerCoreV5:
         self.pose_ready = True
         self._commit_pose_at_odom(p, t_ob)
         self._prev_scan_odom = t_ob
+        self._prev_committed_pose = p
+        self.cv_vx = 0.0
+        self.cv_omega = 0.0
         self._poor_streak = 0
         if reset_votes:
             self._pending_jump_pose = None
@@ -827,10 +905,12 @@ class LocalizerCoreV5:
             self.omega_cmd = float(omega_cmd_radps)
             self.last_cmd_t = t_mono
 
-    def update_imu(self, t_mono: float, omega_raw_z: float) -> float:
+    def update_imu(self, t_mono: float, omega_raw_z: float, acc_norm_mps2: float | None = None) -> float:
         w_fresh = self.odom.is_wheel_fresh(t_mono)
         v_now = self.odom.v_cal if w_fresh else 0.0
-        omega_cal = self.gyro.step(t_mono, omega_raw_z, v_mps=v_now, wheel_fresh=w_fresh)
+        omega_cal = self.gyro.step(
+            t_mono, omega_raw_z, v_mps=v_now, wheel_fresh=w_fresh, acc_norm_mps2=acc_norm_mps2
+        )
         self.odom.integrate_imu(t_mono, omega_cal)
         if self.pose_ready:
             self._sync_live_pose_from_map_odom()
@@ -858,7 +938,11 @@ class LocalizerCoreV5:
 
         w_fresh = self.odom.is_wheel_fresh(t_now)
         wheel_stale = not w_fresh
-        imu_fresh = (self.odom.last_imu_t is not None) and ((t_now - self.odom.last_imu_t) <= float(imu_cfg["imu_timeout_s"]))
+        imu_fresh = (
+            (self.odom.last_imu_t is not None)
+            and ((t_now - self.odom.last_imu_t) <= float(imu_cfg["imu_timeout_s"]))
+            and (not self.gyro.imu_frozen)
+        )
 
         v = abs(self.odom.v_cal) if w_fresh else 0.0
         w = abs(self.odom.omega_cal) if imu_fresh else 0.0
@@ -999,8 +1083,8 @@ class LocalizerCoreV5:
 
         use_prior = (x_pred is not None) and (p_inv is not None) and (prior_weight > 0.0)
 
-        for _ in range(max_iters):
-            if time.perf_counter() >= deadline_perf:
+        for it_idx in range(max_iters):
+            if it_idx >= 3 and time.perf_counter() >= deadline_perf:
                 break
             x, y, yaw = cur
             c, s = math.cos(yaw), math.sin(yaw)
@@ -1187,7 +1271,7 @@ class LocalizerCoreV5:
         cx_v = cand_x[fmask]
         cy_v = cand_y[fmask]
 
-        step_c = max(1, len(bx) // 96)
+        step_c = max(1, len(bx) // 64)
         bx_c = bx[::step_c]
         by_c = by[::step_c]
 
@@ -1201,9 +1285,7 @@ class LocalizerCoreV5:
 
         inv_res = mf.inv_res
         ox, oy, w, h = mf.ox, mf.oy, mf.w, mf.h
-        sc_grid, floor_v = mf.score_coarse, mf.floor_val
-
-        # Pre-scale candidate positions to grid units once (eliminates slow scalar libm rint on ARM)
+        sc_pad = mf.score_coarse_pad
         cx_g = ((cx_v - ox) * inv_res + 0.5).astype(np.float32)
         cy_g = ((cy_v - oy) * inv_res + 0.5).astype(np.float32)
         bx_g = (bx_c * inv_res).astype(np.float32)
@@ -1219,14 +1301,12 @@ class LocalizerCoreV5:
             rx_all = cs * bx_g[None, :] - ss * by_g[None, :]
             ry_all = ss * bx_g[None, :] + cs * by_g[None, :]
 
-            gx_f = cx_g[None, :, None] + rx_all[:, None, :]
-            gy_f = cy_g[None, :, None] + ry_all[:, None, :]
-            inb = (gx_f >= 0.0) & (gx_f < w) & (gy_f >= 0.0) & (gy_f < h)
-            gxc = np.clip(gx_f.astype(np.int32), 0, w - 1)
-            gyc = np.clip(gy_f.astype(np.int32), 0, h - 1)
-            vals = sc_grid[gyc, gxc].copy()
-            vals[~inb] = floor_v
-            mean_sc_all = vals.mean(axis=2)
+            gx_i = (cx_g[None, :, None] + rx_all[:, None, :]).astype(np.int32)
+            gy_i = (cy_g[None, :, None] + ry_all[:, None, :]).astype(np.int32)
+            oob = (gx_i < 0) | (gx_i >= w) | (gy_i < 0) | (gy_i >= h)
+            gx_i = np.where(oob, w, gx_i)
+            gy_i = np.where(oob, h, gy_i)
+            mean_sc_all = sc_pad[gy_i, gx_i].mean(axis=2)
 
             for a_idx in range(len(yts)):
                 yt = float(yts[a_idx])
@@ -1519,14 +1599,28 @@ class LocalizerCoreV5:
         self._prev_scan_t = t_end
 
         x_pred = se2_mul(self.t_map_odom, t_odom_end)
+        imu_untrusted = self.gyro.imu_frozen or (
+            self.odom.last_imu_t is None
+            or (t_end - self.odom.last_imu_t) > float(self.cfg["imu"]["imu_timeout_s"])
+        )
+        p_inv, slip_flag, wheel_stale = self._build_prior_inv_cov(x_pred[2], dt_frame, t_end)
+        wd_cfg = self.cfg["wheel_and_deskew"]
+        if bool(wd_cfg.get("cv_damped_enabled", True)):
+            d_yaw_cv = (self.cv_omega * dt_frame) if (imu_untrusted and abs(self.cv_omega) > 1e-4) else 0.0
+            dx_cv = (self.cv_vx * dt_frame) if (wheel_stale and abs(self.cv_vx) > 1e-4) else 0.0
+            if abs(dx_cv) > 0.0 or abs(d_yaw_cv) > 0.0:
+                ym_cv = x_pred[2] + 0.5 * d_yaw_cv
+                x_pred = (
+                    x_pred[0] + dx_cv * math.cos(ym_cv),
+                    x_pred[1] + dx_cv * math.sin(ym_cv),
+                    wrap_angle(x_pred[2] + d_yaw_cv),
+                )
         if self._pending_jump_pose is not None:
             self._pending_jump_pose = se2_mul(self._pending_jump_pose, delta_odom)
-
-        p_inv, slip_flag, wheel_stale = self._build_prior_inv_cov(x_pred[2], dt_frame, t_end)
         prior_w = float(ms_cfg.get("prior_weight", 0.035))
         deadline = t_perf0 + float(ms_cfg.get("gn_timeout_ms", 12.0)) * 1e-3
 
-        # --- Stage 1: Normal tracking (hard-locked heading +-10 deg) ---
+        # --- Stage 1: Normal tracking (hard-locked heading +-10 deg, widened to +-20 deg if imu_frozen) ---
         stage = 1
         xy_half = float(rec["stage1_xy_slip_m"]) if slip_flag else float(rec["stage1_xy_m"])
         xy_step = float(rec["stage1_xy_step_m"])
@@ -1535,8 +1629,9 @@ class LocalizerCoreV5:
         gx1, gy1 = np.meshgrid(lin1, lin1)
         cand_x1 = x_pred[0] + gx1.ravel()
         cand_y1 = x_pred[1] + gy1.ravel()
-        n_yaw1 = max(3, int(round(2.0 * float(rec["stage1_yaw_deg"]) / float(rec["stage1_yaw_step_deg"]))) + 1)
-        yaw_offs1 = np.radians(np.linspace(-float(rec["stage1_yaw_deg"]), float(rec["stage1_yaw_deg"]), n_yaw1))
+        s1_yaw_deg = float(rec.get("stage1_yaw_frozen_deg", 20.0)) if imu_untrusted else float(rec["stage1_yaw_deg"])
+        n_yaw1 = max(3, int(round(2.0 * s1_yaw_deg / float(rec["stage1_yaw_step_deg"]))) + 1)
+        yaw_offs1 = np.radians(np.linspace(-s1_yaw_deg, s1_yaw_deg, n_yaw1))
 
         modes = self._coarse_plus_gn_search(
             x_pred, cand_x1, cand_y1, yaw_offs1, bx, by, weights,
@@ -1564,8 +1659,12 @@ class LocalizerCoreV5:
         else:
             has_orthogonal_rays = False
 
-        # --- Stage 2: Wide single-frame catch-up (+-0.55 m x +-15 deg, heading STILL locked!) ---
-        need_stage2 = (hit_rate < float(rec["stage2_trigger_hit_rate"])) or (s1_degen and has_orthogonal_rays)
+        # --- Stage 2: Wide single-frame catch-up (+-0.55 m, heading locked; always verify active jump vote!) ---
+        need_stage2 = (
+            (self._pending_jump_votes > 0)
+            or (hit_rate < float(rec["stage2_trigger_hit_rate"]))
+            or (s1_degen and has_orthogonal_rays)
+        )
         if need_stage2 and self._poor_streak < int(rec["stage3_poor_streak"]) - 1:
             stage = 2
             deadline2 = t_perf0 + 0.035
@@ -1573,8 +1672,9 @@ class LocalizerCoreV5:
             n2 = max(5, int(round(2.0 * h2 / float(rec["stage2_xy_step_m"]))) + 1)
             lin2 = np.linspace(-h2, h2, n2, dtype=np.float32)
             gx2, gy2 = np.meshgrid(lin2, lin2)
-            ny2 = max(5, int(round(2.0 * float(rec["stage2_yaw_deg"]) / float(rec["stage2_yaw_step_deg"]))) + 1)
-            yoffs2 = np.radians(np.linspace(-float(rec["stage2_yaw_deg"]), float(rec["stage2_yaw_deg"]), ny2))
+            s2_yaw_deg = float(rec.get("stage2_yaw_frozen_deg", 28.0)) if imu_untrusted else float(rec["stage2_yaw_deg"])
+            ny2 = max(5, int(round(2.0 * s2_yaw_deg / float(rec["stage2_yaw_step_deg"]))) + 1)
+            yoffs2 = np.radians(np.linspace(-s2_yaw_deg, s2_yaw_deg, ny2))
             modes2 = self._coarse_plus_gn_search(
                 x_pred, x_pred[0] + gx2.ravel(), x_pred[1] + gy2.ravel(), yoffs2, bx, by, weights,
                 x_pred=None, p_inv=None, prior_weight=0.0, deadline_perf=deadline2, max_seeds=3,
@@ -1642,6 +1742,8 @@ class LocalizerCoreV5:
                 degenerate_flag=False,
                 slip_flag=slip_flag,
                 wheel_stale=wheel_stale,
+                imu_frozen=self.gyro.imu_frozen,
+                cv_vx_mps=self.cv_vx,
                 ambiguous_flag=True,
                 stage=stage,
                 pending_jump_votes=self._pending_jump_votes,
@@ -1705,8 +1807,9 @@ class LocalizerCoreV5:
         else:
             self._pending_jump_pose = None
             self._pending_jump_votes = 0
-            # Stage 1 single-frame displacement clamp: |v_cal * dt_frame| + 0.12 m
-            max_step = abs(self.odom.v_cal if not wheel_stale else 0.0) * dt_frame + (
+            # Stage 1 single-frame displacement clamp: |v_eff * dt_frame| + 0.12 m
+            v_ref_step = abs(self.odom.v_cal) if not wheel_stale else abs(self.cv_vx)
+            max_step = v_ref_step * dt_frame + (
                 float(rec["stage1_xy_slip_m"]) if slip_flag else float(rec["max_step_margin_m"])
             )
             dx = proj_pose[0] - x_pred[0]
@@ -1718,6 +1821,40 @@ class LocalizerCoreV5:
                 dy *= scale_s
             final_t_end_pose = (x_pred[0] + dx, x_pred[1] + dy, proj_pose[2])
             self._commit_pose_at_odom(final_t_end_pose, t_odom_end)
+
+            # v5.0.1: Update or decay cv_damped longitudinal & angular velocity estimates
+            damp_cv = float(wd_cfg.get("cv_damping", 0.85))
+            alpha_cv = float(wd_cfg.get("cv_alpha", 0.55))
+            if not wheel_stale:
+                self.cv_vx = self.odom.v_cal
+            elif bool(wd_cfg.get("cv_damped_enabled", True)):
+                if (not degenerate_flag) and self._prev_committed_pose is not None:
+                    px0, py0, pyaw0 = self._prev_committed_pose
+                    vx_obs = (
+                        math.cos(pyaw0) * (final_t_end_pose[0] - px0)
+                        + math.sin(pyaw0) * (final_t_end_pose[1] - py0)
+                    ) / dt_frame
+                    if abs(vx_obs) < 0.025:
+                        vx_obs = 0.0
+                    vmax = float(wd_cfg.get("cv_max_speed_mps", 1.50))
+                    vx_obs = max(-vmax, min(vmax, vx_obs))
+                    self.cv_vx = (1.0 - alpha_cv) * (damp_cv * self.cv_vx) + alpha_cv * vx_obs
+                else:
+                    self.cv_vx *= damp_cv
+            else:
+                self.cv_vx = 0.0
+
+            if not imu_untrusted:
+                self.cv_omega = self.odom.omega_cal
+            elif bool(wd_cfg.get("cv_damped_enabled", True)) and self._prev_committed_pose is not None:
+                w_obs = wrap_angle(final_t_end_pose[2] - self._prev_committed_pose[2]) / dt_frame
+                if abs(w_obs) < 0.03:
+                    w_obs = 0.0
+                w_obs = max(-3.0, min(3.0, w_obs))
+                self.cv_omega = (1.0 - alpha_cv) * (damp_cv * self.cv_omega) + alpha_cv * w_obs
+            else:
+                self.cv_omega = 0.0
+            self._prev_committed_pose = final_t_end_pose
 
             if degenerate_flag:
                 state_str = "DEGENERATE"
@@ -1757,6 +1894,8 @@ class LocalizerCoreV5:
             degenerate_flag=degenerate_flag,
             slip_flag=slip_flag,
             wheel_stale=wheel_stale,
+            imu_frozen=self.gyro.imu_frozen,
+            cv_vx_mps=self.cv_vx,
             ambiguous_flag=False,
             stage=stage,
             pending_jump_votes=self._pending_jump_votes,

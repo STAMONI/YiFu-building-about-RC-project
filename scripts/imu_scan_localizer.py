@@ -14,16 +14,31 @@ Supports:
 
 from __future__ import annotations
 
+import os
+
+# v5.0.1: Enforce single-threaded BLAS/OpenMP before importing NumPy/OpenCV to prevent thread contention
+for _blas_var in (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+):
+    os.environ.setdefault(_blas_var, "1")
+
 import argparse
 import json
 import math
-import os
 from pathlib import Path
 import sys
 import time
 from typing import Any
 
 import cv2
+try:
+    cv2.setNumThreads(1)
+except Exception:
+    pass
 import numpy as np
 import rclpy
 from rclpy.node import Node
@@ -199,7 +214,11 @@ class ImuScanLocalizerNodeV5(Node):
     def _on_imu(self, msg: Imu) -> None:
         t_mono, _ = self._stamp_to_mono(msg.header.stamp)
         raw_gz = float(msg.angular_velocity.z)
-        self.core.update_imu(t_mono, raw_gz)
+        ax = float(msg.linear_acceleration.x)
+        ay = float(msg.linear_acceleration.y)
+        az = float(msg.linear_acceleration.z)
+        acc_norm = math.sqrt(ax * ax + ay * ay + az * az)
+        self.core.update_imu(t_mono, raw_gz, acc_norm_mps2=acc_norm)
         if self.readonly:
             self.diag_imu_raw_z.append(raw_gz)
             self.diag_bias_z.append(self.core.gyro.bias_z)
@@ -338,7 +357,7 @@ class ImuScanLocalizerNodeV5(Node):
                     STATUS_PATH,
                     {
                         "ts": now_wall,
-                        "version": "5.0",
+                        "version": "5.0.1",
                         "state": r.state,
                         "pose_ready": self.core.pose_ready,
                         "map_ready": self.core.map_field is not None,
@@ -349,7 +368,10 @@ class ImuScanLocalizerNodeV5(Node):
                         "med_cm": round(r.med_cm, 1),
                         "dt_ms": round(r.solve_ms, 1),
                         "imu_ok": (self.core.odom.last_imu_t is not None)
-                        and ((time.monotonic() - self.core.odom.last_imu_t) < 0.5),
+                        and ((time.monotonic() - self.core.odom.last_imu_t) < 0.5)
+                        and (not r.imu_frozen),
+                        "imu_frozen": bool(r.imu_frozen),
+                        "cv_vx_mps": round(r.cv_vx_mps, 4),
                         "wheel_stale": r.wheel_stale,
                     },
                 )
@@ -383,6 +405,8 @@ class ImuScanLocalizerNodeV5(Node):
             "slip_flag": bool(r.slip_flag),
             "degenerate_flag": bool(r.degenerate_flag),
             "wheel_stale": bool(r.wheel_stale),
+            "imu_frozen": bool(r.imu_frozen),
+            "cv_vx_mps": round(r.cv_vx_mps, 4),
             "solve_ms": round(r.solve_ms, 2),
             "wheel_age_ms": round(self.core.odom.wheel_age_ms(now_m), 1),
             "gyro_bias_z": round(self.core.gyro.bias_z, 6),
@@ -454,6 +478,7 @@ def main() -> None:
                 "gyro_bias_z_mean": float(np.mean(node.diag_bias_z[-50:])) if node.diag_bias_z else None,
                 "gyro_bias_z_std": float(np.std(node.diag_bias_z[-50:])) if node.diag_bias_z else None,
                 "gyro_bias_z_final": round(node.core.gyro.bias_z, 6),
+                "imu_frozen": bool(node.core.gyro.imu_frozen),
                 "wheel_online": len(node.diag_wheel_v) > 0,
                 "wheel_v_mean": float(np.mean(node.diag_wheel_v)) if node.diag_wheel_v else None,
                 "wheel_lag_ms_mean": float(np.mean(node.diag_wheel_lags_ms)) if node.diag_wheel_lags_ms else None,

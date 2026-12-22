@@ -1673,11 +1673,8 @@ class WebVizNode(NavRouteMixin, Node):
 
     def reset_mapping(self) -> dict:
         try:
+            self.mod_mgr.slam_mode = "ekf_fusion"
             self.mod_mgr.stop_module("slam")
-            subprocess.run(
-                ["pkill", "-f", "--", "scan_to_map_snap.py"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
             with self.lock:
                 self.map_png = None
                 self.map_raw = None
@@ -1700,8 +1697,21 @@ class WebVizNode(NavRouteMixin, Node):
                 return {"ok": False, "error": "当前还没有可用的地图数据，请先开启建图等待出图"}
             grid = self.map_raw.copy()
             meta = dict(self.map_meta)
+        occupied_cells = int(np.count_nonzero(grid >= 65))
+        free_cells = int(np.count_nonzero((grid >= 0) & (grid < 25)))
+        unknown_cells = int(np.count_nonzero(grid < 0))
+        if occupied_cells < 20 or free_cells < 50:
+            return {
+                "ok": False,
+                "error": f"地图有效栅格过少（占据 {occupied_cells} / 空闲 {free_cells}），请等待雷达稳定出图后再保存",
+                "occupied_cells": occupied_cells,
+                "free_cells": free_cells,
+            }
         maps_dir = self._maps_dir()
-        tag = self._safe_map_name(name) or time.strftime("map_%Y%m%d_%H%M%S")
+        ts_suffix = time.strftime("%Y%m%d_%H%M%S")
+        tag = self._safe_map_name(name) or f"map_{ts_suffix}"
+        if tag == "map_20261210_152729" or (maps_dir / f"{tag}.yaml").exists() or (maps_dir / f"{tag}.pgm").exists():
+            tag = f"{tag}_{ts_suffix}"
         pgm_path = maps_dir / f"{tag}.pgm"
         yaml_path = maps_dir / f"{tag}.yaml"
         pgm = np.full(grid.shape, 205, dtype=np.uint8)
@@ -1709,17 +1719,33 @@ class WebVizNode(NavRouteMixin, Node):
         pgm[grid >= 65] = 0
         if not cv2.imwrite(str(pgm_path), np.flipud(pgm)):
             return {"ok": False, "error": "地图图像写入失败"}
+        res_m = float(meta["resolution"])
+        width_m = round(float(meta["width"]) * res_m, 2)
+        height_m = round(float(meta["height"]) * res_m, 2)
         yaml_txt = (
             f"image: {pgm_path.name}\n"
             f"mode: trinary\n"
-            f"resolution: {meta['resolution']:.6f}\n"
+            f"resolution: {res_m:.6f}\n"
             f"origin: [{meta['origin_x']:.6f}, {meta['origin_y']:.6f}, {meta.get('origin_yaw', 0.0):.6f}]\n"
             f"negate: 0\n"
             f"occupied_thresh: 0.65\n"
             f"free_thresh: 0.25\n"
         )
         yaml_path.write_text(yaml_txt, encoding="utf-8")
-        return {"ok": True, "name": tag, "pgm": str(pgm_path), "yaml": str(yaml_path), "size": f"{meta['width']}x{meta['height']}"}
+        return {
+            "ok": True,
+            "name": tag,
+            "pgm": str(pgm_path),
+            "yaml": str(yaml_path),
+            "size": f"{meta['width']}x{meta['height']}",
+            "resolution": round(res_m, 6),
+            "width_m": width_m,
+            "height_m": height_m,
+            "size_m": f"{width_m:.2f}m x {height_m:.2f}m",
+            "occupied_cells": occupied_cells,
+            "free_cells": free_cells,
+            "unknown_cells": unknown_cells,
+        }
 
 
     def _maps_dir(self) -> Path:

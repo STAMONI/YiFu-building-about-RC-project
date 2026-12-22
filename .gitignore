@@ -60,3 +60,7 @@ log/
 *.swp
 *.swo
 *~
+
+# Added backup ignores
+web_console/.bak_*/
+web_console/*_bak_slam.py
