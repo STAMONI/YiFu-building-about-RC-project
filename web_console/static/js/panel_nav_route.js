@@ -1,6 +1,6 @@
 // Controls and overlays for the existing map panel.
 const navPanel = {
-  nav: {}, route: {}, path: [], points: [], selected: null, selecting: false, pickingPose: false,
+  nav: {}, route: {}, path: [], points: [], trafficLights: [], tlSeq: null, selected: null, selecting: false, pickingPose: false, addingTL: false, tlDraft: null,
   pathSeq: null, routeSeq: null, pointerStart: null, pending: false, notice: '',
 };
 const navElem = id => document.getElementById(id);
@@ -28,6 +28,27 @@ function renderNavPanel() {
   navElem('nav-select').disabled = !!busy || !!r.recording;
   navElem('nav-relocalize').disabled = !!busy || !!r.recording;
   if (navElem('nav-pick-pose')) navElem('nav-pick-pose').disabled = !!busy || !!r.recording;
+  if (navElem('nav-add-tl')) navElem('nav-add-tl').disabled = !!busy || !!r.recording;
+  if (navElem('nav-clear-tl')) navElem('nav-clear-tl').disabled = !!navPanel.pending || !(navPanel.trafficLights && navPanel.trafficLights.length);
+  const tlBadge = navElem('nav-tl-badge');
+  if (tlBadge) {
+    const ts = n.tl_state || {};
+    const lMap = { RED: '🔴 红灯', GREEN: '🟢 绿灯', YELLOW: '🟡 黄灯', NONE: '⚪ 无灯' };
+    const aMap = { RIGHT_EXEMPT: '右转豁免通行', RED_WAIT: '路口红灯等待中', RED_APPROACH: '红灯减速靠近停止线', GREEN_GO: '绿灯放行', CLEARED: '本趟已放行', WATCHING: '路口看灯中' };
+    const lightTxt = lMap[ts.light] || '⚪ 无灯';
+    const actTxt = aMap[ts.action] || '';
+    const cnt = (navPanel.trafficLights || []).length;
+    tlBadge.textContent = `🚦 CSI:${lightTxt}${ts.area ? ' (' + ts.area + 'px)' : ''} · 已标注 ${cnt} 个路口` + (actTxt ? ` · ${ts.tl_name || ''}${actTxt}` : '（直/左看灯 · 右转豁免）');
+    if (ts.action === 'RED_WAIT' || ts.light === 'RED') {
+      tlBadge.style.background = '#fee2e2'; tlBadge.style.color = '#991b1b'; tlBadge.style.borderColor = '#fca5a5';
+    } else if (ts.light === 'GREEN' || ts.action === 'GREEN_GO') {
+      tlBadge.style.background = '#dcfce7'; tlBadge.style.color = '#166534'; tlBadge.style.borderColor = '#86efac';
+    } else if (ts.action === 'RIGHT_EXEMPT') {
+      tlBadge.style.background = '#e0f2fe'; tlBadge.style.color = '#075985'; tlBadge.style.borderColor = '#7dd3fc';
+    } else {
+      tlBadge.style.background = '#f1f5f9'; tlBadge.style.color = '#334155'; tlBadge.style.borderColor = '#cbd5e1';
+    }
+  }
   navElem('route-record').disabled = !!busy || !!r.recording;
   navElem('route-save').disabled = !!navPanel.pending || !r.recording || r.count < 3;
   navElem('route-clear').disabled = !!navPanel.pending || !r.count;
@@ -61,6 +82,11 @@ async function syncNavDetails() {
     const full = await navFetch('/api/route');
     navPanel.points = full.points;
     navPanel.routeSeq = full.seq;
+  }
+  if (n.tl_seq !== navPanel.tlSeq) {
+    const tlFull = await navFetch('/api/nav/traffic_lights');
+    navPanel.trafficLights = tlFull.items || [];
+    navPanel.tlSeq = tlFull.seq;
   }
   renderNavPanel();
 }
@@ -103,6 +129,21 @@ function navPosePick(enabled) {
   renderNavPanel();
 }
 
+function navAddTL(enabled) {
+  navPanel.addingTL = enabled;
+  navPanel.tlDraft = null;
+  if (enabled) {
+    navPanel.selecting = false;
+    navPanel.pickingPose = false;
+    if (navElem('nav-pick-pose')) navElem('nav-pick-pose').setAttribute('aria-pressed', 'false');
+    navElem('nav-select').setAttribute('aria-pressed', 'false');
+  }
+  canvas.classList.toggle('nav-selecting', enabled || navPanel.selecting || navPanel.pickingPose);
+  if (navElem('nav-add-tl')) navElem('nav-add-tl').setAttribute('aria-pressed', String(enabled));
+  navPanel.notice = enabled ? '🚦 第 1 步：点击地图标注【红绿灯停止线】位置' : '';
+  renderNavPanel();
+}
+
 function navSelect(enabled) {
   navPanel.selecting = enabled;
   if (enabled) navPanel.pickingPose = false;
@@ -116,12 +157,25 @@ function navSelect(enabled) {
 canvas.addEventListener('pointerdown', event => { navPanel.pointerStart = [event.clientX, event.clientY]; });
 canvas.addEventListener('click', event => {
   const start = navPanel.pointerStart;
-  if ((!navPanel.selecting && !navPanel.pickingPose) || !start || Math.hypot(event.clientX - start[0], event.clientY - start[1]) > 5) return;
+  if ((!navPanel.selecting && !navPanel.pickingPose && !navPanel.addingTL) || !start || Math.hypot(event.clientX - start[0], event.clientY - start[1]) > 5) return;
   const rect = canvas.getBoundingClientRect();
   const sx = (event.clientX - rect.left) * canvas.width / rect.width;
   const sy = (event.clientY - rect.top) * canvas.height / rect.height;
   const x = (sx - canvas.width / 2 - view.ox) / view.scale;
   const y = (canvas.height / 2 + view.oy - sy) / view.scale;
+  if (navPanel.addingTL) {
+    if (!navPanel.tlDraft) {
+      navPanel.tlDraft = { x, y };
+      navPanel.notice = `🚦 第 2 步：已定停止线 (${x.toFixed(2)}, ${y.toFixed(2)})，请沿驶入路口方向再点一下`;
+      renderNavPanel();
+      return;
+    }
+    const d = navPanel.tlDraft;
+    const yaw = Math.atan2(y - d.y, x - d.x);
+    navAddTL(false);
+    navAction('/api/nav/traffic_lights/add', { x: d.x, y: d.y, approach_yaw: yaw });
+    return;
+  }
   if (navPanel.pickingPose) {
     navPosePick(false);
     navAction('/api/nav/relocalize', { x, y });
@@ -158,6 +212,43 @@ function drawNavRoutes() {
   const selected = navPanel.selected;
   dot(selected && [selected.x, selected.y], '#1e40af', 6);
   dot(navPanel.nav.lookahead, '#f59e0b', 5);
+  // Draw annotated traffic light stop lines & approach arrows
+  const tlLive = (navPanel.nav.tl_state && navPanel.nav.tl_state.light) || 'NONE';
+  const tlColor = tlLive === 'RED' ? '#dc2626' : tlLive === 'GREEN' ? '#16a34a' : tlLive === 'YELLOW' ? '#eab308' : '#64748b';
+  (navPanel.trafficLights || []).forEach((tl) => {
+    const [sx, sy] = w2s(tl.x, tl.y);
+    const ay = Number(tl.approach_yaw || 0);
+    const ca = Math.cos(ay), sa = Math.sin(ay);
+    // Stop line perpendicular to approach_yaw (0.45m wide)
+    const [lx1, ly1] = w2s(tl.x - sa * 0.25, tl.y + ca * 0.25);
+    const [lx2, ly2] = w2s(tl.x + sa * 0.25, tl.y - ca * 0.25);
+    ctx.beginPath();
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([]);
+    ctx.moveTo(lx1, ly1); ctx.lineTo(lx2, ly2);
+    ctx.stroke();
+    // Approach arrow (from 0.55m behind stop line to stop line)
+    const [ax0, ay0] = w2s(tl.x - ca * 0.55, tl.y - sa * 0.55);
+    ctx.beginPath();
+    ctx.strokeStyle = '#0f766e';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 3]);
+    ctx.moveTo(ax0, ay0); ctx.lineTo(sx, sy);
+    ctx.stroke();
+    // Status dot & label
+    ctx.beginPath();
+    ctx.fillStyle = tlColor;
+    ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5; ctx.setLineDash([]); ctx.stroke();
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.fillText('🚦' + (tl.name || '路口'), sx + 8, sy - 6);
+  });
+  if (navPanel.tlDraft) {
+    dot([navPanel.tlDraft.x, navPanel.tlDraft.y], '#f59e0b', 7);
+  }
   ctx.restore();
 }
 
@@ -174,6 +265,10 @@ navElem('nav-cancel').onclick = () => {
 };
 navElem('nav-relocalize').onclick = () => navAction('/api/nav/relocalize');
 if (navElem('nav-pick-pose')) navElem('nav-pick-pose').onclick = () => navPosePick(!navPanel.pickingPose);
+if (navElem('nav-add-tl')) navElem('nav-add-tl').onclick = () => navAddTL(!navPanel.addingTL);
+if (navElem('nav-clear-tl')) navElem('nav-clear-tl').onclick = () => {
+  if (confirm('清空当前地图已标注的所有红绿灯路口？')) navAction('/api/nav/traffic_lights/clear');
+};
 navElem('route-record').onclick = () => navAction('/api/route/record/start');
 navElem('route-save').onclick = () => navAction('/api/route/record/stop');
 navElem('route-clear').onclick = () => {
@@ -260,7 +355,7 @@ if (navElem('route-stop')) {
   function fillTuneForm(cfg) {
     if (!cfg) return;
     buildTuneRows();
-    ['obs_enabled', 'obs_auto_resume', 'behind_enabled'].forEach((bk) => {
+    ['obs_enabled', 'obs_auto_resume', 'behind_enabled', 'tl_enabled', 'tl_stop_on_yellow', 'tl_draw_overlay'].forEach((bk) => {
       const cb = document.getElementById('t-' + bk);
       if (cb && cfg[bk] !== undefined) cb.checked = !!cfg[bk];
     });
@@ -276,7 +371,7 @@ if (navElem('route-stop')) {
 
   function collectTuneForm() {
     const out = {};
-    ['obs_enabled', 'obs_auto_resume', 'behind_enabled'].forEach((bk) => {
+    ['obs_enabled', 'obs_auto_resume', 'behind_enabled', 'tl_enabled', 'tl_stop_on_yellow', 'tl_draw_overlay'].forEach((bk) => {
       const cb = document.getElementById('t-' + bk);
       if (cb) out[bk] = !!cb.checked;
     });

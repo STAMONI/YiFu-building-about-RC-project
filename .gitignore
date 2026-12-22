@@ -73,3 +73,9 @@ web_console/*_bak_slam.py
 *_bak_*.json
 config/map_alignments/*.candidate.json
 eval/map_fit_preview/
+
+# Local YOLO / TensorRT weights
+models/*.pt
+models/*.onnx
+models/*.engine
+*_bak_*

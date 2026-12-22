@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Offline unit tests for two-stage YOLOv8n + zoned traffic light detector & nav state machine."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT / "web_console"))
+
+from perception.traffic_light_detector import (
+    TrafficLightDetector,
+    classify_intersection_turn,
+    classify_pole_lamp,
+    select_primary_pole,
+)
+from nav_route_mixin import NavRouteMixin
+
+
+def _make_pole_frame(
+    top_red: bool = False,
+    top_red_small: bool = False,
+    mid_yellow: bool = False,
+    mid_dark_orange: bool = False,
+    bot_green: bool = False,
+    white_core: bool = True,
+    pole_xyxy=(215, 45, 265, 165),
+) -> np.ndarray:
+    img = np.full((360, 480, 3), (115, 110, 120), dtype=np.uint8)
+    x1, y1, x2, y2 = pole_xyxy
+    cx = (x1 + x2) // 2
+    ph = y2 - y1
+    cv2.rectangle(img, (x1, y1), (x2, y2), (16, 16, 16), -1)
+
+    if top_red:
+        ry = y1 + int(ph * 0.20)
+        r_rad = 4 if top_red_small else 10
+        cv2.circle(img, (cx, ry), r_rad, (20, 20, 240), -1)
+        if white_core:
+            cv2.circle(img, (cx, ry), max(2, r_rad // 2), (245, 245, 255), -1)
+    if mid_yellow:
+        my = y1 + int(ph * 0.50)
+        cv2.circle(img, (cx, my), 10, (10, 225, 250), -1)
+        cv2.circle(img, (cx, my), 5, (255, 255, 255), -1)
+    if mid_dark_orange:
+        my = y1 + int(ph * 0.50)
+        cv2.ellipse(img, (cx, my), (8, 11), 0, 0, 360, (56, 66, 135), -1)
+    if bot_green:
+        gy = y1 + int(ph * 0.80)
+        cv2.circle(img, (cx, gy), 10, (50, 210, 40), -1)
+        if white_core:
+            cv2.circle(img, (cx, gy), 5, (245, 255, 245), -1)
+    return img
+
+
+class _FakeUart:
+    def __init__(self):
+        self.cmds = []
+
+    def send_structured(self, *args):
+        self.cmds.append(args)
+        return {"ok": True}
+
+    def get_snapshot(self):
+        return {"open": True, "c63a": {"estop_latch": False, "batt_latch": False, "voltage_v": 11.7}}
+
+
+class _Harness(NavRouteMixin):
+    def __init__(self, tmp_dir: Path):
+        self.lock = threading.Lock()
+        self.uart_mon = _FakeUart()
+        self.pose = {"available": True, "x": 0.0, "y": 0.0, "yaw": 0.0}
+        self.scan_points = []
+        self.last_scan_ts = time.monotonic()
+        self.map_raw = None
+        self.map_meta = {"available": False}
+        self.keepout_meta = {}
+        self._drive_active = False
+        self._last_drive_mono = 0.0
+        self._active_map_id = "test_map"
+        self._init_nav_route(tmp_dir)
+        self._last_pose_mono = time.monotonic()
+
+    def _nav_block_reason_locked(self):
+        return None
+
+
+def test_1_stage2_top_red_bot_green_and_debounce():
+    det = TrafficLightDetector(enable_yolo=False)
+    pole = [{"xyxy": [215, 45, 265, 165], "conf": 0.65}]
+
+    red_img = _make_pole_frame(top_red=True, white_core=True)
+    for i in range(2):
+        r = det.process_frame(red_img.copy(), {"tl_debounce_frames": 3}, draw_overlay=False, injected_poles=pole)
+        assert r["state"] == "NONE", f"frame {i} should not confirm yet: {r}"
+    r = det.process_frame(red_img.copy(), {"tl_debounce_frames": 3}, draw_overlay=True, injected_poles=pole)
+    assert r["state"] == "RED" and r["pole_bbox"] == [215, 45, 265, 165], r
+
+    green_img = _make_pole_frame(bot_green=True, white_core=True)
+    for _ in range(3):
+        r = det.process_frame(green_img.copy(), {"tl_debounce_frames": 3}, draw_overlay=False, injected_poles=pole)
+    assert r["state"] == "GREEN", r
+    print("PASS test_1_stage2_top_red_bot_green_and_debounce")
+
+
+def test_2_middle_zone_yellow_and_dark_orange_ignored():
+    det = TrafficLightDetector(enable_yolo=False)
+    pole = [{"xyxy": [215, 45, 265, 165], "conf": 0.72}]
+    img = _make_pole_frame(mid_yellow=True, mid_dark_orange=False)
+    for _ in range(3):
+        r = det.process_frame(img.copy(), {"tl_debounce_frames": 3}, draw_overlay=False, injected_poles=pole)
+    assert r["state"] == "NONE", f"Middle bright YELLOW must be skipped: {r}"
+
+    img2 = _make_pole_frame(mid_dark_orange=True)
+    for _ in range(3):
+        r2 = det.process_frame(img2.copy(), {"tl_debounce_frames": 3}, draw_overlay=False, injected_poles=pole)
+    assert r2["state"] == "NONE", f"Middle dark orange must be skipped: {r2}"
+    print("PASS test_2_middle_zone_yellow_and_dark_orange_ignored")
+
+
+def test_3_nearest_pole_selected_over_far_higher_conf():
+    # Far pole has higher conf (0.85) but smaller area & higher y2; near pole has larger area & lower y2
+    poles = [
+        {"xyxy": [320, 40, 340, 85], "conf": 0.85},   # far: 20x45 = 900, y2=85
+        {"xyxy": [30, 80, 75, 200], "conf": 0.32},    # near: 45x120 = 5400, y2=200
+    ]
+    primary, valid = select_primary_pole(poles, img_h=360)
+    assert primary is not None and primary["xyxy"] == [30, 80, 75, 200], primary
+    assert len(valid) == 2
+    print("PASS test_3_nearest_pole_selected_over_far_higher_conf")
+
+
+def test_4_same_pole_front_green_beats_side_small_red():
+    img = _make_pole_frame(top_red=True, top_red_small=True, bot_green=True, white_core=True)
+    s2 = classify_pole_lamp(img, [215, 45, 265, 165])
+    assert s2["state"] == "GREEN", f"Large front GREEN must beat small side RED: {s2}"
+    print(f"PASS test_4_same_pole_front_green_beats_side_small_red (score={s2['score']}, core={s2['bright_core']})")
+
+
+def test_5_crosswalk_without_pole_rejected():
+    det = TrafficLightDetector(enable_yolo=False)
+    img = np.full((360, 480, 3), (120, 115, 128), dtype=np.uint8)
+    for y in range(135, 195, 14):
+        cv2.rectangle(img, (385, y), (455, y + 8), (168, 154, 196), -1)
+    for _ in range(3):
+        r = det.process_frame(img.copy(), draw_overlay=False, injected_poles=[])
+    assert r["state"] == "NONE", r
+    print("PASS test_5_crosswalk_without_pole_rejected")
+
+
+def test_6_motion_brief_dropout_hold_state():
+    det = TrafficLightDetector(enable_yolo=False)
+    pole = [{"xyxy": [215, 45, 265, 165], "conf": 0.55}]
+    green_img = _make_pole_frame(bot_green=True, white_core=True)
+    for _ in range(3):
+        r = det.process_frame(green_img.copy(), {"tl_debounce_frames": 3, "tl_hold_frames": 2}, draw_overlay=False, injected_poles=pole)
+    assert r["state"] == "GREEN"
+    # 2 missed frames -> hold GREEN
+    for _ in range(2):
+        r = det.process_frame(green_img.copy(), {"tl_debounce_frames": 3, "tl_hold_frames": 2}, draw_overlay=False, injected_poles=[])
+        assert r["state"] == "GREEN", r
+    # 3rd missed frame -> clear to NONE
+    r = det.process_frame(green_img.copy(), {"tl_debounce_frames": 3, "tl_hold_frames": 2}, draw_overlay=False, injected_poles=[])
+    assert r["state"] == "NONE", r
+    print("PASS test_6_motion_brief_dropout_hold_state")
+
+
+def test_7_turn_classification_and_right_exempt():
+    straight_path = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]]
+    left_path = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.2, 0.4], [2.2, 1.2], [2.2, 2.0]]
+    right_path = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.2, -0.4], [2.2, -1.2], [2.2, -2.0]]
+    assert classify_intersection_turn(straight_path, 2.0, 0.0, 0.0)[0] == "STRAIGHT"
+    assert classify_intersection_turn(left_path, 2.0, 0.0, 0.0)[0] == "LEFT_TURN"
+    assert classify_intersection_turn(right_path, 2.0, 0.0, 0.0)[0] == "RIGHT_TURN"
+
+    with tempfile.TemporaryDirectory() as td:
+        h = _Harness(Path(td))
+        h.add_traffic_light({"x": 2.0, "y": 0.0, "approach_yaw": 0.0, "name": "东口"})
+        h.update_traffic_light_detection({"state": "RED", "raw_state": "RED", "streak": 4, "area": 120, "ts": time.time()})
+        h.pose = {"available": True, "x": 1.85, "y": 0.0, "yaw": 0.0}
+        h.nav_state["active"] = True
+        h.nav_state["state"] = "NAVIGATING"
+        h.nav_state["path"] = right_path
+        h.nav_state["goal"] = [2.2, -2.0]
+        h._run_nav_tick_locked(time.monotonic())
+        assert h.nav_state["state"] == "NAVIGATING"
+        assert h.nav_state["tl_state"]["action"] == "RIGHT_EXEMPT"
+        assert h.nav_state["vx"] >= 150
+    print("PASS test_7_turn_classification_and_right_exempt")
+
+
+def test_8_straight_left_red_stop_green_go_and_yellow_pass():
+    with tempfile.TemporaryDirectory() as td:
+        h = _Harness(Path(td))
+        assert h.nav_state["cfg"]["tl_stop_on_yellow"] is False
+        assert abs(h.nav_state["cfg"]["tl_yolo_conf"] - 0.18) < 1e-6
+        h.add_traffic_light({"x": 2.0, "y": 0.0, "approach_yaw": 0.0, "name": "北口"})
+        h.nav_state["active"] = True
+        h.nav_state["state"] = "NAVIGATING"
+        h.nav_state["path"] = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.2, 0.5], [2.2, 1.8]]
+        h.nav_state["goal"] = [2.2, 1.8]
+
+        # YELLOW never stops
+        h.update_traffic_light_detection({"state": "YELLOW", "raw_state": "YELLOW", "streak": 5, "area": 140, "ts": time.time()})
+        h.pose = {"available": True, "x": 1.80, "y": 0.0, "yaw": 0.0}
+        h._run_nav_tick_locked(time.monotonic())
+        assert h.nav_state["state"] == "NAVIGATING" and h.nav_state["vx"] >= 150
+
+        # RED stops at stop line
+        h.update_traffic_light_detection({"state": "RED", "raw_state": "RED", "streak": 4, "area": 140, "ts": time.time()})
+        h._run_nav_tick_locked(time.monotonic())
+        assert h.nav_state["state"] == "TRAFFIC_LIGHT_WAIT" and h.nav_state["active"] is True and h.nav_state["vx"] == 0
+
+        # GREEN resumes
+        h.update_traffic_light_detection({"state": "GREEN", "raw_state": "GREEN", "streak": 3, "area": 150, "ts": time.time()})
+        h._run_nav_tick_locked(time.monotonic())
+        assert h.nav_state["state"] == "NAVIGATING" and h.nav_state["vx"] >= 150
+    print("PASS test_8_straight_left_red_stop_green_go_and_yellow_pass")
+
+
+def test_9_radar_obstacle_overrides_green_and_loop_rearm():
+    with tempfile.TemporaryDirectory() as td:
+        h = _Harness(Path(td))
+        h.nav_state["cfg"]["obs_enabled"] = True
+        h.nav_state["cfg"]["obs_debounce_frames"] = 1
+        h.nav_state["cfg"]["obs_min_points"] = 3
+        res = h.add_traffic_light({"x": 2.0, "y": 0.0, "approach_yaw": 0.0})
+        tl_id = res["item"]["id"]
+        h.update_traffic_light_detection({"state": "GREEN", "raw_state": "GREEN", "streak": 5, "area": 150, "ts": time.time()})
+        h.pose = {"available": True, "x": 1.80, "y": 0.0, "yaw": 0.0}
+        h.scan_points = [(0.30, -0.02), (0.30, 0.0), (0.30, 0.02), (0.31, 0.01)]
+        h.last_scan_ts = time.monotonic()
+        h.nav_state["active"] = True
+        h.nav_state["state"] = "NAVIGATING"
+        h.nav_state["path"] = [[0.0, 0.0], [2.0, 0.0], [5.0, 0.0]]
+        h.nav_state["goal"] = [5.0, 0.0]
+        h._run_nav_tick_locked(time.monotonic())
+        assert h.nav_state["state"] == "OBSTACLE_STOP" and h.nav_state["active"] is False
+
+        # Loop re-arm after moving >1.5m away
+        h.scan_points = []
+        h._tl_cleared_ids.add(tl_id)
+        h.pose = {"available": True, "x": 4.2, "y": 0.0, "yaw": 0.0}
+        h.nav_state["active"] = True
+        h.nav_state["state"] = "NAVIGATING"
+        h._run_nav_tick_locked(time.monotonic())
+        assert tl_id not in h._tl_cleared_ids
+    print("PASS test_9_radar_obstacle_overrides_green_and_loop_rearm")
+
+
+
+def test_10_far_pole_white_core_position_3lamp_and_2lamp():
+    """Small far pole (16x40) with pure white overexposed core: top=RED, mid=NONE, bot=GREEN (3-lamp & 2-lamp)."""
+    # Verify Stage 1 min_area=100 accepts tiny 8x14 = 112 px pole
+    p_tiny, _ = select_primary_pole([{"xyxy": [200, 60, 208, 74], "conf": 0.22}], img_h=360)
+    assert p_tiny is not None and p_tiny["area"] >= 100
+
+    pole = [200, 60, 216, 100]  # 16x40 px
+    for frac, expected in ((0.17, "RED"), (0.25, "RED"), (0.50, "NONE"), (0.75, "GREEN"), (0.83, "GREEN")):
+        img = np.full((360, 480, 3), (120, 120, 120), dtype=np.uint8)
+        cv2.rectangle(img, (pole[0], pole[1]), (pole[2], pole[3]), (22, 22, 22), -1)
+        cy = pole[1] + int(round((pole[3] - pole[1]) * frac))
+        cx = (pole[0] + pole[2]) // 2
+        # Pure white overexposed 4x4 core (zero colored halo -> Level 1 misses, Level 2 handles!)
+        cv2.circle(img, (cx, cy), 2, (248, 250, 252), -1)
+        res = classify_pole_lamp(img, pole)
+        assert res["state"] == expected, f"frac={frac} expected {expected}, got {res}"
+        if expected != "NONE":
+            assert res["source"] == "pos", f"Expected Level 2 source='pos', got {res}"
+    print("PASS test_10_far_pole_white_core_position_3lamp_and_2lamp")
+
+
+def test_11_unlit_housing_with_edge_white_wall_rejected():
+    """Unlit dark housing with bright white wall leaking on left/right 12% edges must output NONE."""
+    pole = [200, 60, 220, 110]  # 20x50 px
+    img = np.full((360, 480, 3), (235, 235, 235), dtype=np.uint8)  # bright white wall behind pole
+    # Inner dark housing slightly narrower than bbox so 2px white wall leaks into left/right edges (<15%)
+    cv2.rectangle(img, (pole[0] + 2, pole[1]), (pole[2] - 2, pole[3]), (25, 25, 25), -1)
+    res = classify_pole_lamp(img, pole)
+    assert res["state"] == "NONE", f"Edge white wall bleed wrongly triggered pos fallback: {res}"
+    print("PASS test_11_unlit_housing_with_edge_white_wall_rejected")
+
+
+def test_12_level2_stronger_front_core_beats_weak_opposite():
+    """When Level 2 sees both a tiny dim top spot and a larger brighter bottom core, bottom GREEN wins."""
+    pole = [200, 60, 220, 110]  # 20x50 px
+    img = np.full((360, 480, 3), (120, 120, 120), dtype=np.uint8)
+    cv2.rectangle(img, (pole[0], pole[1]), (pole[2], pole[3]), (20, 20, 20), -1)
+    # Weak tiny spot in top (20%)
+    cv2.rectangle(img, (209, 69), (211, 70), (205, 205, 205), -1)
+    # Strong bright core in bottom (80%)
+    cv2.circle(img, (210, 100), 3, (250, 255, 250), -1)
+    res = classify_pole_lamp(img, pole)
+    assert res["state"] == "GREEN" and res["source"] == "pos", f"Expected strong bottom GREEN(POS), got {res}"
+    print(f"PASS test_12_level2_stronger_front_core_beats_weak_opposite (area={res['area']}, score={res['score']})")
+
+
+if __name__ == "__main__":
+    test_1_stage2_top_red_bot_green_and_debounce()
+    test_2_middle_zone_yellow_and_dark_orange_ignored()
+    test_3_nearest_pole_selected_over_far_higher_conf()
+    test_4_same_pole_front_green_beats_side_small_red()
+    test_5_crosswalk_without_pole_rejected()
+    test_6_motion_brief_dropout_hold_state()
+    test_7_turn_classification_and_right_exempt()
+    test_8_straight_left_red_stop_green_go_and_yellow_pass()
+    test_9_radar_obstacle_overrides_green_and_loop_rearm()
+    test_10_far_pole_white_core_position_3lamp_and_2lamp()
+    test_11_unlit_housing_with_edge_white_wall_rejected()
+    test_12_level2_stronger_front_core_beats_weak_opposite()
+    print("ALL 12 TWO-STAGE TRAFFIC LIGHT TESTS PASSED")

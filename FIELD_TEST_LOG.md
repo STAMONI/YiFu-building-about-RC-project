@@ -107,3 +107,8 @@ flowchart LR
   - 根因确认：历史寻迹中途自动停车系前向雷达单飞点直接触发 `OBSTACLE_STOP`；
   - 基于离散阿克曼仿真设定首跑基线参数并原子落盘 `config/nav_tuning.json`：`kp=1.00, ki=0.06, kd=0.08, lookahead_m=0.36, max_vx=160, max_steer=1450, steer_center_cmd=-400, corner_slow_35=0.55, corner_slow_20=0.75, use_keepout=true, stop_dist_m=0.25, obs_min_points=3, obs_debounce_frames=3, obs_min_range_m=0.06, obs_auto_resume=false`；
   - 实车寻迹首跑验证运行正常，无误停。
+
+- **[2026-12-22] CSI 两阶段 TensorRT FP16 红绿灯识别排障与实拍验收（已完成）**：
+  - **IMX219 边缘紫红暗角与熄灭暗橙灯罩排障**：实拍定位出右侧白斑马线受 IMX219 紫红偏色染粉（均值 `BGR=(163, 156, 189)`）误触发 `RED`、以及四面灯柱中段未亮暗橙塑料灯罩（`max V=200, P95 V=153, V>=210 为 0 px`）误判根因；实测对比正面亮绿灯（`max V=255, P95 V=255, V>=220 为 44 px`）与斜视角侧面亮红灯（`max V=250, P95 V=216, V>=220 为 24 px`），引入高亮灯芯硬门槛与正面亮核饱满度排序彻底根治；
+  - **两阶段 TensorRT FP16 实机指标**：本地 TensorRT 10.3.0 导出 `models/yolov8n_fp16.engine`（`9.1 MB`），`:18080` 线上实测单帧 Stage 1 GPU 推理 **`infer_ms ≈ 22.92 ms`**（冒烟全流程均值 `28.47 ms`，TRT 显存上下文 `16 MiB`），`/csi_camera/image_raw` 稳定 **`8.12 fps`**，`server.py` 内存 **`1.20 GB` RSS**，近中距实拍 `pole_conf = 0.824`、背景斑马线/杂物零误报；
+  - **远距 Level 2 亮核位置辅助实测**：车体后退拉远后灯柱缩至 `23×59 px`（`pole_bbox=[252,144,275,203]`, `pole_conf=0.465`），过曝红灯仅剩 **`2×4 px`（`area=6 px`, `max_v=254`）**，Level 2（`source="pos"`）成功稳定锁定 `TL:RED(POS)` 连续 29 帧不掉线；`eval/test_traffic_light.py` 12 项回归全过。

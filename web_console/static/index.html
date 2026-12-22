@@ -153,6 +153,12 @@
           <button type="button" class="btn" id="route-stop" style="border-color:#dc2626;color:#b91c1c;font-weight:700;" disabled>■ 停止循环</button>
           <span id="route-message">0 点</span>
         </div>
+        <div class="nav-row" style="font-size:12px;">
+          <strong>红绿灯路口</strong>
+          <button type="button" class="btn" id="nav-add-tl" aria-pressed="false" title="在地图上先点停止线位置，再沿行驶方向点第二下即可标注红绿灯路口">🚦 标注红绿灯</button>
+          <button type="button" class="btn" id="nav-clear-tl" title="清空当前地图已标注的所有红绿灯路口">清空红绿灯</button>
+          <span id="nav-tl-badge" class="badge" style="background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;font-size:11.5px;">🚦 CSI: 无灯 · 已标注 0 个路口（直行/左转看灯 · 右转豁免）</span>
+        </div>
         <div class="nav-row" style="font-size:12px;background:#f8fafc;padding:5px 8px;border-radius:6px;border:1px solid #e2e8f0;">
           <strong>循迹调参</strong>
           <label>速度 <input id="nav-cfg-vx" type="range" min="150" max="300" step="10" value="180" style="width:68px;vertical-align:middle;" oninput="document.getElementById('nav-cfg-vx-v').textContent=this.value" onchange="syncNavTuning()" /> <b class="mono" id="nav-cfg-vx-v">180</b></label>
@@ -783,6 +789,24 @@ async function restartMapping() {
               <summary style="cursor:pointer;font-weight:600;color:#475569;">高级：舵机中位偏置微调（消除跑偏）</summary>
               <div style="margin-top:6px;">
                 <div class="tune-row" data-key="steer_center_cmd" data-min="-650" data-max="-150" data-step="10" data-label="舵机回中偏置 steer_center_cmd" data-hint="默认 -400，微调修正直行跑偏"></div>
+              </div>
+            </details>
+            <details style="margin-top:6px;border-top:1px dashed #cbd5e1;padding-top:6px;">
+              <summary style="cursor:pointer;font-size:12px;font-weight:600;color:#0f766e;">🚦 红绿灯识别与路口门控（直/左看灯 · 右转豁免）</summary>
+              <div style="margin-top:6px;display:flex;flex-direction:column;gap:7px;">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:12px;">
+                  <label style="cursor:pointer;"><input type="checkbox" id="t-tl_enabled" checked /> 启用红绿灯识别</label>
+                  <label style="cursor:pointer;"><input type="checkbox" id="t-tl_stop_on_yellow" /> 黄灯同步停车（已禁用，默认放行）</label>
+                  <label style="cursor:pointer;"><input type="checkbox" id="t-tl_draw_overlay" checked /> CSI 画面叠加识别框</label>
+                </div>
+                <div class="tune-row" data-key="tl_trigger_dist_m" data-min="0.50" data-max="3.00" data-step="0.05" data-label="路口观察触发距离 (m)" data-hint="距停止线此距离内开始看灯"></div>
+                <div class="tune-row" data-key="tl_stop_dist_m" data-min="0.10" data-max="0.80" data-step="0.05" data-label="停止线前停车距离 (m)" data-hint="红灯时在此距离内刹停等待"></div>
+                <div class="tune-row" data-key="tl_turn_deg" data-min="20" data-max="65" data-step="5" data-label="左右转判定阈值 (°)" data-hint="右转角小于 -此值 则不看灯豁免"></div>
+                <div class="tune-row" data-key="tl_roi_top" data-min="0.00" data-max="0.45" data-step="0.02" data-label="画面检测区上边界" data-hint="比例 0~1，排除最顶边缘"></div>
+                <div class="tune-row" data-key="tl_roi_bottom" data-min="0.25" data-max="0.90" data-step="0.02" data-label="画面检测区下边界" data-hint="比例 0~1，排除地面反光"></div>
+                <div class="tune-row" data-key="tl_yolo_conf" data-min="0.08" data-max="0.60" data-step="0.02" data-label="灯箱检测置信度 tl_yolo_conf" data-hint="YOLOv8n Stage1 门槛，调低更易检出远灯"></div>
+                <div class="tune-row" data-key="tl_min_area" data-min="8" data-max="500" data-step="5" data-label="最小灯珠像素面积" data-hint="调大可滤除远处小光点"></div>
+                <div class="tune-row" data-key="tl_debounce_frames" data-min="1" data-max="8" data-step="1" data-label="红绿灯消抖帧数" data-hint="连续 N 帧一致才切换灯色"></div>
               </div>
             </details>
           </div>

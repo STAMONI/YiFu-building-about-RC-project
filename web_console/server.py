@@ -50,6 +50,7 @@ sys.path.insert(0, str(ROBOT_WS_DIR / "chassis_ctrl"))
 from module_manager import ModuleManager
 import cad_aligner
 from nav_route_mixin import NavRouteMixin
+from perception.traffic_light_detector import TrafficLightDetector
 from steering_calibration import CENTER_CMD, calibrated_steer
 from uart_monitor import UartLiveMonitor
 from ai_copilot import HybridAICopilot
@@ -291,6 +292,7 @@ class WebVizNode(NavRouteMixin, Node):
         self._anchor_ts_mono: float = 0.0
         self._anchor_frame: tuple[str, bytes] | None = None
         self._init_nav_route(VOXGUARD_DIR)
+        self.tl_detector = TrafficLightDetector()
         self._servo_sweep: dict = {
             "active": False,
             "mode": "right_center",
@@ -1042,6 +1044,19 @@ class WebVizNode(NavRouteMixin, Node):
             out_w = min(480, w)
             out_h = max(1, int(round(h * (out_w / float(w)))))
             resized = cv2.resize(bgr, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+            if topic_name == "/csi_camera/image_raw" or is_primary:
+                try:
+                    with self.lock:
+                        tl_cfg = dict(self.nav_state.get("cfg", {}))
+                    if tl_cfg.get("tl_enabled", True):
+                        tl_res = self.tl_detector.process_frame(
+                            resized,
+                            cfg=tl_cfg,
+                            draw_overlay=bool(tl_cfg.get("tl_draw_overlay", True)),
+                        )
+                        self.update_traffic_light_detection(tl_res)
+                except Exception:
+                    pass
             ok, jpg = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), 55])
             if ok:
                 jpg_bytes = jpg.tobytes()
@@ -2291,6 +2306,8 @@ def make_handler(ros_node: WebVizNode):
                 self._send_json(ros_node.get_route_snapshot())
             elif path == "/api/servo":
                 self._send_json({"ok": True, **ros_node._get_servo_snapshot()})
+            elif path == "/api/nav/traffic_lights":
+                self._send_json(ros_node.get_traffic_lights())
             elif path == "/api/nav/status":
                 self._send_json({"ok": True, **ros_node.get_nav_slim()})
             elif path == "/api/status":
@@ -2556,6 +2573,12 @@ def make_handler(ros_node: WebVizNode):
                 self._send_json(ros_node.clear_route())
             elif path == "/api/route/loop":
                 self._send_json(ros_node.start_route_loop(body))
+            elif path == "/api/nav/traffic_lights/add":
+                self._send_json(ros_node.add_traffic_light(body))
+            elif path == "/api/nav/traffic_lights/delete":
+                self._send_json(ros_node.delete_traffic_light(body))
+            elif path == "/api/nav/traffic_lights/clear":
+                self._send_json(ros_node.clear_traffic_lights())
             elif path == "/api/nav/relocalize":
                 self._send_json(ros_node.trigger_relocalize(body))
             elif path == "/api/voice":

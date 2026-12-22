@@ -1,6 +1,13 @@
 """Map navigation, route recording and chassis telemetry for the web console."""
 
 from copy import deepcopy
+from pathlib import Path
+import re
+import sys
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from perception.traffic_light_detector import classify_intersection_turn, evaluate_traffic_light_corridor
 from datetime import datetime, timezone
 import heapq
 from itertools import chain
@@ -140,6 +147,15 @@ class NavRouteMixin:
         "pose_timeout_s": (0.8, 5.0),
         "corner_slow_35": (0.35, 1.0),
         "corner_slow_20": (0.50, 1.0),
+        "tl_trigger_dist_m": (0.50, 3.00),
+        "tl_stop_dist_m": (0.10, 0.80),
+        "tl_lane_half_width_m": (0.20, 1.00),
+        "tl_yaw_tol_deg": (15.0, 60.0),
+        "tl_turn_deg": (20.0, 65.0),
+        "tl_roi_top": (0.00, 0.45),
+        "tl_roi_bottom": (0.25, 0.90),
+        "tl_timeout_s": (0.5, 5.0),
+        "tl_yolo_conf": (0.08, 0.60),
     }
     _NAV_INT_BOUNDS = {
         "max_vx": (150, 300),
@@ -148,8 +164,10 @@ class NavRouteMixin:
         "obs_debounce_frames": (1, 8),
         "behind_frames": (2, 10),
         "steer_center_cmd": (-650, -150),
+        "tl_min_area": (8, 500),
+        "tl_debounce_frames": (1, 8),
     }
-    _NAV_BOOL_KEYS = ("use_keepout", "obs_enabled", "obs_auto_resume", "behind_enabled")
+    _NAV_BOOL_KEYS = ("use_keepout", "obs_enabled", "obs_auto_resume", "behind_enabled", "tl_enabled", "tl_stop_on_yellow", "tl_draw_overlay")
 
     def _default_nav_cfg(self) -> dict:
         return {
@@ -176,6 +194,20 @@ class NavRouteMixin:
             "behind_frames": 4,
             "pose_timeout_s": 2.0,
             "use_keepout": True,
+            "tl_enabled": True,
+            "tl_stop_on_yellow": False,
+            "tl_draw_overlay": True,
+            "tl_trigger_dist_m": 1.30,
+            "tl_stop_dist_m": 0.25,
+            "tl_lane_half_width_m": 0.45,
+            "tl_yaw_tol_deg": 35.0,
+            "tl_turn_deg": 35.0,
+            "tl_roi_top": 0.05,
+            "tl_roi_bottom": 0.58,
+            "tl_min_area": 25,
+            "tl_debounce_frames": 3,
+            "tl_timeout_s": 2.0,
+            "tl_yolo_conf": 0.18,
         }
 
     def _sanitize_nav_cfg_updates(self, body: dict) -> dict:
@@ -240,6 +272,7 @@ class NavRouteMixin:
             "goal": None, "path": [], "lookahead": None, "path_seq": 0,
             "dist_m": 0.0, "alpha_deg": 0.0, "cte_cm": 0.0, "vx": 0, "steer": 0,
             "front_min_m": None, "stop_reason": "", "stop_history": [],
+            "tl_state": {"light": "NONE", "raw_light": "NONE", "action": "IDLE", "intent": "", "tl_name": "", "along_m": None, "fresh": False, "area": 0},
             "cfg": self._default_nav_cfg(),
         }
         self._load_nav_tuning_file()
@@ -255,6 +288,11 @@ class NavRouteMixin:
             "looping": False, "lap": 0, "saved_at": "", "seq": 0,
         }
         self._load_saved_route()
+        self._tl_dir = voxguard_dir / "config" / "traffic_lights"
+        self._tl_items: list[dict] = []
+        self._tl_seq = 0
+        self._tl_det: dict = {"state": "NONE", "raw_state": "NONE", "streak": 0, "area": 0, "bbox": None, "confidence": 0.0, "ts": 0.0}
+        self._load_traffic_lights()
 
     def _reset_nav_pid(self):
         self._nav_int = self._nav_prev_alpha = self._nav_prev_ts = self._nav_d_filt = 0.0
@@ -263,6 +301,125 @@ class NavRouteMixin:
         self._obs_hit_frames = 0
         self._obs_clear_frames = 0
         self._obs_pause_since = 0.0
+        self._tl_cleared_ids = set()
+        self._tl_wait_logged_id = None
+
+
+    def _tl_storage_path(self) -> Path:
+        raw_id = str(getattr(self, "_active_map_id", "") or "default").strip()
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_id).strip("._") or "default"
+        return self._tl_dir / f"{safe_id}.json"
+
+    def _load_traffic_lights(self) -> None:
+        self._tl_dir.mkdir(parents=True, exist_ok=True)
+        path = self._tl_storage_path()
+        if not path.is_file():
+            fallback = self._tl_dir / "default.json"
+            if fallback.is_file():
+                path = fallback
+            else:
+                self._tl_items = []
+                return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            items = data.get("items", data) if isinstance(data, dict) else data
+            if isinstance(items, list):
+                self._tl_items = [it for it in items if isinstance(it, dict) and "x" in it and "y" in it]
+            else:
+                self._tl_items = []
+        except Exception:
+            self._tl_items = []
+
+    def _save_traffic_lights_locked(self) -> Path:
+        self._tl_dir.mkdir(parents=True, exist_ok=True)
+        path = self._tl_storage_path()
+        payload = {"version": 1, "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"), "items": self._tl_items}
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+        return path
+
+    def get_traffic_lights(self) -> dict:
+        with self.lock:
+            return {
+                "ok": True,
+                "seq": self._tl_seq,
+                "items": deepcopy(self._tl_items),
+                "det": deepcopy(self._tl_det),
+                "tl_state": deepcopy(self.nav_state.get("tl_state", {})),
+            }
+
+    def add_traffic_light(self, body: dict) -> dict:
+        try:
+            x = float(body["x"])
+            y = float(body["y"])
+            approach_yaw = float(body.get("approach_yaw", 0.0))
+        except Exception:
+            return {"ok": False, "error": "缺少有效的 x / y / approach_yaw 坐标"}
+        with self.lock:
+            idx = len(self._tl_items) + 1
+            tl_id = f"tl_{int(time.time() * 1000)}_{idx}"
+            name = str(body.get("name") or f"路口#{idx}").strip()[:32]
+            item = {
+                "id": tl_id,
+                "name": name,
+                "x": round(x, 3),
+                "y": round(y, 3),
+                "approach_yaw": round(_angle(approach_yaw), 4),
+            }
+            for opt_k, lo, hi in (
+                ("trigger_dist_m", 0.50, 3.00),
+                ("stop_dist_m", 0.10, 0.80),
+                ("lane_half_width_m", 0.20, 1.00),
+                ("yaw_tol_deg", 15.0, 60.0),
+            ):
+                if opt_k in body and body[opt_k] is not None:
+                    item[opt_k] = round(_clamp(_as_float(body[opt_k]), lo, hi), 3)
+            self._tl_items.append(item)
+            self._tl_seq += 1
+            saved_path = self._save_traffic_lights_locked()
+            return {"ok": True, "item": deepcopy(item), "items": deepcopy(self._tl_items), "seq": self._tl_seq, "path": str(saved_path)}
+
+    def delete_traffic_light(self, body: dict) -> dict:
+        tl_id = str(body.get("id", "")).strip()
+        if not tl_id:
+            return {"ok": False, "error": "缺少 id"}
+        with self.lock:
+            before = len(self._tl_items)
+            self._tl_items = [it for it in self._tl_items if str(it.get("id")) != tl_id]
+            self._tl_cleared_ids.discard(tl_id)
+            if len(self._tl_items) != before:
+                self._tl_seq += 1
+                self._save_traffic_lights_locked()
+            return {"ok": True, "items": deepcopy(self._tl_items), "seq": self._tl_seq}
+
+    def clear_traffic_lights(self) -> dict:
+        with self.lock:
+            self._tl_items = []
+            self._tl_cleared_ids.clear()
+            self._tl_wait_logged_id = None
+            self._tl_seq += 1
+            self._save_traffic_lights_locked()
+            return {"ok": True, "items": [], "seq": self._tl_seq}
+
+    def update_traffic_light_detection(self, det: dict) -> None:
+        if not isinstance(det, dict):
+            return
+        with self.lock:
+            self._tl_det = dict(det)
+            ts = float(det.get("ts", 0.0))
+            tl_to = float(self.nav_state["cfg"].get("tl_timeout_s", 2.0))
+            fresh = (time.time() - ts) <= tl_to if ts > 0 else False
+            st = self.nav_state.setdefault("tl_state", {})
+            st["light"] = str(det.get("state", "NONE")) if fresh else "NONE"
+            st["raw_light"] = str(det.get("raw_state", "NONE")) if fresh else "NONE"
+            st["fresh"] = fresh
+            st["area"] = int(det.get("area", 0))
+            if not self.nav_state.get("active"):
+                st["action"] = "IDLE"
+                st["intent"] = ""
+                st["tl_name"] = ""
+                st["along_m"] = None
 
     def _cancel_nav_locked(self, reason="导航已取消", stop_uart=False):
         was_active = self.nav_state["active"]
@@ -348,7 +505,7 @@ class NavRouteMixin:
             nav = {k: v for k, v in self.nav_state.items() if k not in ("path", "cfg")}
             route = {k: v for k, v in self.route_state.items() if k not in ("points", "saved_at")}
             route["count"] = len(self.route_state["points"])
-            return {**nav, "route": route, "relocalizing": self.relocalizing,
+            return {**nav, "route": route, "tl_seq": self._tl_seq, "tl_count": len(self._tl_items), "relocalizing": self.relocalizing,
                     "relocalize_msg": self.relocalize_msg}
 
     def _plan_astar_path(self, sx, sy, gx, gy, use_keepout=True):
@@ -778,6 +935,116 @@ class NavRouteMixin:
                 )
                 return
 
+
+        # === Traffic light intersection gating (strictly AFTER radar obstacle avoidance) ===
+        tl_approach_slow = False
+        tl_enabled = bool(cfg.get("tl_enabled", True))
+        det_snap = getattr(self, "_tl_det", {}) or {}
+        tl_timeout_s = float(cfg.get("tl_timeout_s", 2.0))
+        det_ts = float(det_snap.get("ts", 0.0))
+        det_fresh = (time.time() - det_ts) <= tl_timeout_s if det_ts > 0 else False
+        det_light = str(det_snap.get("state", "NONE")) if det_fresh else "NONE"
+        tl_st = nav.setdefault("tl_state", {})
+        tl_st.update(
+            light=det_light,
+            raw_light=str(det_snap.get("raw_state", "NONE")) if det_fresh else "NONE",
+            fresh=det_fresh,
+            area=int(det_snap.get("area", 0)),
+            action="IDLE",
+            intent="",
+            tl_name="",
+            along_m=None,
+        )
+        # Re-arm cleared traffic lights once robot has moved >1.5m away (supports looping routes)
+        if self._tl_cleared_ids and self._tl_items:
+            by_id = {str(it.get("id")): it for it in self._tl_items}
+            for cid in list(self._tl_cleared_ids):
+                it = by_id.get(cid)
+                if it is None or math.hypot(x - float(it["x"]), y - float(it["y"])) > 1.50:
+                    self._tl_cleared_ids.discard(cid)
+
+        if tl_enabled and self._tl_items:
+            match = evaluate_traffic_light_corridor(
+                x, y, yaw, self._tl_items,
+                default_trigger_dist_m=float(cfg.get("tl_trigger_dist_m", 1.30)),
+                default_lane_half_width_m=float(cfg.get("tl_lane_half_width_m", 0.45)),
+                default_yaw_tol_deg=float(cfg.get("tl_yaw_tol_deg", 35.0)),
+            )
+            if match is not None:
+                tl_item = match["tl"]
+                tl_id = str(tl_item.get("id", ""))
+                tl_name = str(tl_item.get("name", "路口"))
+                along_before = float(match["along_before_m"])
+                tl_stop_d = float(tl_item.get("stop_dist_m", cfg.get("tl_stop_dist_m", 0.25)))
+                intent, delta_deg = classify_intersection_turn(
+                    path,
+                    float(tl_item["x"]),
+                    float(tl_item["y"]),
+                    float(tl_item["approach_yaw"]),
+                    turn_deg=float(cfg.get("tl_turn_deg", 35.0)),
+                    looping=looping,
+                )
+                intent_cn = {"RIGHT_TURN": "右转", "LEFT_TURN": "左转", "STRAIGHT": "直行"}.get(intent, "直行")
+                tl_st.update(intent=intent, tl_name=tl_name, along_m=round(along_before, 2), delta_deg=delta_deg)
+
+                if intent == "RIGHT_TURN":
+                    # Right turn is exempt from traffic light!
+                    tl_st["action"] = "RIGHT_EXEMPT"
+                    if nav["state"] == "TRAFFIC_LIGHT_WAIT":
+                        nav["state"] = "NAVIGATING"
+                        self._tl_wait_logged_id = None
+                elif tl_id in self._tl_cleared_ids:
+                    tl_st["action"] = "CLEARED"
+                else:
+                    # Yellow light never triggers slow/stop (only RED stops, GREEN goes)
+                    is_red = det_fresh and (det_light == "RED")
+                    is_green = det_fresh and (det_light == "GREEN")
+                    if is_green:
+                        self._tl_cleared_ids.add(tl_id)
+                        self._tl_wait_logged_id = None
+                        tl_st["action"] = "GREEN_GO"
+                        if nav["state"] == "TRAFFIC_LIGHT_WAIT":
+                            nav["state"] = "NAVIGATING"
+                    elif is_red:
+                        if along_before <= tl_stop_d or nav["state"] == "TRAFFIC_LIGHT_WAIT":
+                            tl_st["action"] = "RED_WAIT"
+                            if self._tl_wait_logged_id != tl_id:
+                                self._tl_wait_logged_id = tl_id
+                                self._record_stop_event_locked(
+                                    "TRAFFIC_LIGHT_WAIT",
+                                    f"红绿灯停车({tl_name}·{intent_cn}): {det_light} 距停止线 {along_before:.2f}m",
+                                    detail={"tl_id": tl_id, "tl_name": tl_name, "intent": intent, "light": det_light, "along_m": round(along_before, 2)},
+                                )
+                            c_cmd = int(cfg.get("steer_center_cmd", CENTER_CMD))
+                            self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
+                            nav.update(
+                                state="TRAFFIC_LIGHT_WAIT",
+                                vx=0,
+                                steer=c_cmd,
+                                msg=f"🚦 {tl_name}({intent_cn}) 红灯等待中 · 距停止线 {along_before:.2f}m · 等待变绿",
+                            )
+                            return
+                        else:
+                            tl_st["action"] = "RED_APPROACH"
+                            tl_approach_slow = True
+                    else:
+                        if nav["state"] == "TRAFFIC_LIGHT_WAIT":
+                            tl_st["action"] = "RED_WAIT"
+                            c_cmd = int(cfg.get("steer_center_cmd", CENTER_CMD))
+                            self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
+                            nav.update(
+                                state="TRAFFIC_LIGHT_WAIT",
+                                vx=0,
+                                steer=c_cmd,
+                                msg=f"🚦 {tl_name}({intent_cn}) 等待绿灯确认 (当前:{det_light})",
+                            )
+                            return
+                        tl_st["action"] = "WATCHING"
+            else:
+                if nav["state"] == "TRAFFIC_LIGHT_WAIT":
+                    nav["state"] = "NAVIGATING"
+                    self._tl_wait_logged_id = None
+
         self._advance_waypoint_locked(path, x, y, looping)
         target = self._lookahead_locked(path, x, y, yaw, looping)
         alpha = _angle(math.atan2(target[1] - y, target[0] - x) - yaw)
@@ -844,6 +1111,8 @@ class NavRouteMixin:
         slow35 = float(cfg.get("corner_slow_35", 0.55))
         slow20 = float(cfg.get("corner_slow_20", 0.75))
         scale = slow35 if upcoming_deg >= 35 else slow20 if upcoming_deg >= 20 else 1.0
+        if tl_approach_slow:
+            scale = min(scale, 0.70)
         vx = _clamp(round(cfg["max_vx"] * scale), 150, cfg["max_vx"])
         result = self.uart_mon.send_structured(0, 0, vx, 0, steer)
         if not result.get("ok"):

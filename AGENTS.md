@@ -1,6 +1,6 @@
 # AGENTS.md — VoxGuard (Jetson Orin Nano Super) 交接与作业规范
 
-> 更新时间：2026-12-22 18:18（CST，Orin 实查）  
+> 更新时间：2026-12-22 21:18（CST，Orin 实查）  
 > 目标读者：接手现场联调、代码开发与验收的 AI 智能体（Codex / Antigravity 等）
 
 ---
@@ -84,6 +84,15 @@
 - **当前已验证首跑基线（`config/nav_tuning.json`）**：`kp=1.00, ki=0.06, kd=0.08, lookahead_m=0.36, max_vx=160, max_steer=1450, steer_center_cmd=-400, corner_slow_35=0.55, corner_slow_20=0.75, use_keepout=true, obs_enabled=true, stop_dist_m=0.25, obs_min_range_m=0.06, obs_min_points=3, obs_debounce_frames=3, obs_auto_resume=false`。
 - **不可关闭安全硬底线**：前端一键急停（E-STOP）、串口通信看门狗与位姿超时硬保护均不可通过调参接口关闭（`hard_limits` 强制锁定）。
 
+
+### 5.4 CSI 两阶段红绿灯识别与巡航联动
+- **核心模块**：
+  - `perception/traffic_light_detector.py`：Stage 1 `YOLOv8n TensorRT FP16`（COCO `cls=9` 竖直灯箱检测，`area >= 100 px`，多灯柱选最近主灯）+ Stage 2 分区判色（上 `0~40%` 判 `RED`、中 `40~60%` 跳过、下 `60~100%` 判 `GREEN`，近中距 Level 1 强色亮核优先，远距过曝白芯自动切换 Level 2 位置辅助 `TL:RED(POS)`/`TL:GREEN(POS)`，兼容三灯/双灯，含 3 帧消抖与 2 帧运动保持）；
+  - `eval/test_traffic_light.py`：12 项离线回归测试；
+  - `config/traffic_lights/<map_id>.json`：按地图 ID 独立保存的红绿灯停止线与入路口方向标注（`:18080` 「🚦 标注红绿灯」两点标注，`/api/nav/traffic_lights{,/add,/delete,/clear}`）。
+- **本地模型与换机须知**：TensorRT 引擎 `~/VoxGuard/models/yolov8n_fp16.engine`（及 `models/*.{pt,onnx}`）已加入 `.gitignore` 不入库；若换机或重装 JetPack，需从只读底座 `/home/nvidia/jetson_robot_ws/vision_lane/models/yolov8n.pt` 复制至 `~/VoxGuard/models/` 后重新导出 FP16 `.engine`（缺失 `.engine` 时自动安全降级至 `yolov8n.pt` FP16）。
+- **红绿灯业务与安全规则**：仅 `RED` 触发停止线前 `TRAFFIC_LIGHT_WAIT` 等待变绿续跑（保持 `nav.active = true`）；**黄灯（`YELLOW`）全程忽略按正常通行处理**；巡航路线过路口**右转（`RIGHT_TURN`）自动豁免不看灯**，仅直行与左转看灯；安全优先级硬底线为 **`E-STOP > 串口看门狗 > 雷达避障 (OBSTACLE_STOP) > 红绿灯 (TRAFFIC_LIGHT_WAIT)`**。
+
 ---
 
 ## 6. 已完成 vs 待办清单
@@ -92,7 +101,8 @@
 - 稳定采图链上线，采集四墙闭合新基准图 `map_20261222_155110`（`FT-02`）并打通 `/cad_fit` 自动拟合与大旋转角叠加渲染；
 - 稳定定位脚本 `start_stable_localization.sh` 上线，根治 v5.0 无轮速 `AMBIGUOUS|S3` 死锁（8 项回归全过，单帧均值 `20.86 ms`，`/imu/data` 回升至 `50.16 Hz`）；
 - 排查并解决寻迹中途单飞点误停，上线 `:18080`「保护 & PID 调参」弹窗与 `config/nav_tuning.json` 原子持久化（7 项单测全过），完成实车寻迹首跑验证；
-- `:18080` / `:8080` / `:8081` 用户级 `systemd` 自启（`Linger=yes`）稳定运行。
+- `:18080` / `:8080` / `:8081` 用户级 `systemd` 自启（`Linger=yes`）稳定运行；
+- CSI 两阶段 TensorRT FP16 红绿灯识别（含远距 Level 2 位置辅助）、`:18080` 地图路口标注与直/左看灯+右转豁免+黄灯放行巡航联动（12 项单测全过）。
 
 ### 待办（按优先级）
 1. **实车多圈精调与舵机核对（`FT-04` / `FT-05` 尾项）**：架空确认舵机零点与左右极限；在当前首跑基线上连跑 3 圈观察弯道 `CTE` 微调 PID；
