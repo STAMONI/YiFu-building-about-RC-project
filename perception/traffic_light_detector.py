@@ -135,35 +135,41 @@ def evaluate_traffic_light_corridor(
     y: float,
     yaw: float,
     tl_list: list[dict[str, Any]],
-    default_trigger_dist_m: float = 1.30,
-    default_lane_half_width_m: float = 0.45,
-    default_yaw_tol_deg: float = 35.0,
+    default_trigger_dist_m: float = 1.20,
+    default_lane_half_width_m: float = 0.80,
+    default_yaw_tol_deg: float = 55.0,
+    robot_width_m: float = 0.30,
+    lidar_to_front_m: float = 0.40,
 ) -> dict[str, Any] | None:
-    """Return the closest matching traffic light whose approach corridor contains (x, y, yaw)."""
+    """Return the closest matching traffic light using full-road stopline width, body sweep, front-bumper offset & ±55 deg direction gate."""
     best = None
-    best_along = 1e9
+    best_front = 1e9
     for tl in tl_list:
         sx = float(tl.get("x", 0.0))
         sy = float(tl.get("y", 0.0))
         ayaw = float(tl.get("approach_yaw", 0.0))
         trig = float(tl.get("trigger_dist_m", default_trigger_dist_m))
-        half_w = float(tl.get("lane_half_width_m", default_lane_half_width_m))
+        stopline_hw = float(tl.get("stopline_half_width_m", default_lane_half_width_m))
+        eff_half_w = stopline_hw + max(0.0, float(robot_width_m)) * 0.5
         yaw_tol = float(tl.get("yaw_tol_deg", default_yaw_tol_deg))
 
+        # Strict approach direction gate (prevents opposite-lane traffic from ever triggering!)
         if abs(math.degrees(wrap_pi(yaw - ayaw))) > yaw_tol:
             continue
 
         ca, sa = math.cos(ayaw), math.sin(ayaw)
         dx = x - sx
         dy = y - sy
-        along_before = -(dx * ca + dy * sa)
+        center_along = -(dx * ca + dy * sa)
+        front_dist = center_along - max(0.0, float(lidar_to_front_m))
         lateral = -dx * sa + dy * ca
-        if -0.12 <= along_before <= trig and abs(lateral) <= half_w:
-            if along_before < best_along:
-                best_along = along_before
+        if -0.12 <= front_dist <= trig and abs(lateral) <= eff_half_w:
+            if front_dist < best_front:
+                best_front = front_dist
                 best = {
                     "tl": tl,
-                    "along_before_m": round(along_before, 3),
+                    "along_before_m": round(front_dist, 3),
+                    "center_along_m": round(center_along, 3),
                     "lateral_m": round(lateral, 3),
                     "dist_m": round(math.hypot(dx, dy), 3),
                 }

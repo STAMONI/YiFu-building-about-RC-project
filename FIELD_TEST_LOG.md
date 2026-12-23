@@ -122,3 +122,8 @@ flowchart LR
   - **`:18080` 卡顿与 0.5 FPS 排障优化**：实查定位 `csi_lane_node.py` 占 `211% CPU` 饿死出帧 + `/api/camera/stream` 19 FPS 重复推旧帧致香港 DERP `Send-Q = 453 KB` 拥塞；优化后 `csi_lane_node` CPU 降至 **`18.9%`**、`camera_fps` 回升至 **`6.0~6.19 FPS`**、`Send-Q` 降至 **`17 KB`**；
   - **四面灯柱侧面绿灯串光与 `路口#5/#6` 排障**：Stage 2 增加 `rel_x < 0.22 / > 0.78` 贴边降权与中心区 `RED` Fail-Safe 优先（`test_16`），实拍左转斜视角稳定锁 `RED`（`pole_conf=0.643`）；路线回放查明 `路口#5` 标反 `176.2°`、`路口#6` 偏 `22°` 致误判右转，改用路线真实入路口切向 `theta_in`（`test_17`）并恢复 `tl_trigger_dist_m=1.20 / tl_stop_dist_m=0.25 / tl_turn_deg=45.0`；
   - **Orin USB 音箱离线语音实机验活**：自动接入 `pulse:alsa_output.usb-0c76_USB_PnP_Audio_Device-00.analog-stereo`，`POST /api/voice/test`（`tl_green_go`）非阻塞出声成功（`announce()` 耗时 **`0.050 ms`**），`/api/nav/status` 同步返回 `last_voice_text` 与 `voice_device`；全量 **21 / 21** 离线单测通过。
+
+- **[2026-12-23] 语音响度归一化、全车道宽带停止线包络与直接绿灯播报实机验收（已完成）**：
+  - **语音响度统一与调参集成**：8 条 `zh-CN-XiaoxiaoNeural` 离线语音统一经 EBU R128 + 有效人声 RMS 归一化至 **`-14.3 ~ -15.1 dBFS`**，解决「绿灯通行」偏小/「红灯」偏大问题；语音开关、音量百分比（`0~150%`）、避障/低电冷却与低电阈值已并入 `:18080` 调参弹窗并附带 8 音试听按钮，原子落盘 `config/nav_tuning.json`；
+  - **全车道宽带停止线与车头前悬测距验收**：针对 `0.50 m × 0.30 m` 车身与 `0.40 m` 雷达前悬，上线 `tl_stopline_half_width_m = 0.80 m`（画布实宽 `1.60 m`）、`robot_width_m = 0.30 m`（横向扫线 `±0.95 m`）、`lidar_to_front_m = 0.40 m` 与 `±55°` 方向门控；实车 3 圈回放与运行日志验证 `路口#2`（`车头距线=0.19 m`）与 `路口#3`（`车头距线=0.11~0.23 m`）稳定刹停在停止线前且车头不探出，反向 `路口#5`（`ydiff=176.8°`）零误拦；
+  - **直接绿灯不播报排障与修复**：通过 `demo_route.json` 逐点回放与 `journalctl` 日志定位出 `tl_green_go` 仅绑定在 `if was_waiting:` 导致直接绿灯通过静默；放开首次直接绿灯通过播报并将 `tl_green_go` 冷却调至 `3.0 s` 后，全量 **25 / 25** 离线回归单测（`test_traffic_light.py` 20 项 + `test_voice_announcer.py` 5 项）与 `:18080` 重启验活全部通过（`voltage_v=11.42 V`, `imu_valid=true`, `scan_hz=10.0 Hz`, `tl_fresh=true`）。

@@ -37,6 +37,12 @@
     - **Orin 车端离线中文语音播报**（`web_console/voice_announcer.py`、`assets/audio/*.wav`）：预生成 8 条离线中文 `.wav`（`nav_start`、`tl_red_wait`、`tl_green_go`、`tl_right_exempt`、`obs_pause`、`low_battery`、`nav_arrived`、`estop`，已纳入版本控制），自动选定 `USB PnP Audio Device`（`pulse:alsa_output.usb-0c76_USB_PnP_Audio_Device-00.analog-stereo`），单守护线程 + 长度 1 覆盖槽严格非阻塞播报（实测 `0.050 ms`），支持独立冷却（`obs_pause 5s`、`low_battery 60s`、其余 `1.5s`）、`VOXGUARD_VOICE_ENABLED=0` 开关、边沿触发及 `POST /api/voice/test` 试听接口；
     - **离线回归测试**：累计 **21 / 21** 全部通过（`eval/test_traffic_light.py` 17 项 + `eval/test_voice_announcer.py` 4 项）。
 
+91. **完成离线语音响度统一与调参集成、全车道宽带停止线包络升级及直接绿灯播报修复（12-23）**：
+    - **离线中文语音响度归一化与 `:18080` 调参弹窗集成**（`assets/audio/*.wav`、`web_console/voice_announcer.py`、`nav_route_mixin.py`、`index.html`、`panel_nav_route.js`）：使用 `edge-tts`（`zh-CN-XiaoxiaoNeural`）重新合成 `estop.wav`（「已紧急停车」），并用 `ffmpeg` 对全部 8 条离线语音执行 **EBU R128 + 有效人声 RMS 响度归一化**（`-14.3 ~ -15.1 dBFS`，`22050 Hz` 单声道 16-bit PCM）；将 `voice_enabled`、`voice_volume_pct`（`0~150%` 实时映射 `paplay --volume`）、`voice_obs_cooldown_s`、`voice_low_battery_v`、`voice_battery_cooldown_s` 统一纳入 `config/nav_tuning.json` 与 `:18080`「🎛️ 保护 & PID 调参」弹窗（含 8 条语音下拉选择与「🔊 试听」按钮），支持 `VoiceAnnouncer.apply_config()` 热更新；
+    - **全车道宽带停止线 + 车身包络扫线 + 车头前悬测距 + 方向门控**（`perception/traffic_light_detector.py`、`web_console/nav_route_mixin.py`、`index.html`、`panel_nav_route.js`）：适配实车大车身（长 `0.50 m`、宽 `0.30 m`，雷达距车尾 `0.10 m` / 距车头 `0.40 m`），新增 `tl_stopline_half_width_m`（默认 `0.80 m`，总宽 `1.60 m` 覆盖整条道路与借道区）、`robot_width_m`（默认 `0.30 m`，横向扫线包络 `0.95 m`）、`lidar_to_front_m`（默认 `0.40 m`，按车头最前端 `front_dist_m = along_m - lidar_to_front_m` 测距防车头探出停止线）与 `tl_yaw_tol_deg`（默认 `±55°` 严防对向车道误触发）；`:18080` 地图画布同步按真实宽度 `2 * tl_stopline_half_width_m` 绘制红色停止线横杠；
+    - **直接绿灯通过语音播报修复**：修复 `nav_route_mixin.py` 中 `tl_green_go` 仅绑定在 `if was_waiting:`（红转绿恢复起步）导致「直接绿灯通过路口」静默不播报的盲区，现首次直接绿灯通过同样触发 1 次「绿灯通行」播报并记录 `[TL] 绿灯直接通行` 日志，`tl_green_go` 冷却调至 `3.0 s` 防止相邻重标路口连播；
+    - **离线回归测试**：累计 **25 / 25** 全部通过（`eval/test_traffic_light.py` 20 项含借道宽带/对向过滤、车头前悬提前刹停、直接绿灯首次播报 + `eval/test_voice_announcer.py` 5 项含 `apply_config` 热更新）。
+
 ---
 
 ## 周期五：2026-12-17（周四）（12-11 ~ 12-17）

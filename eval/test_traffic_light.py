@@ -189,7 +189,7 @@ def test_7_turn_classification_and_right_exempt():
         h = _Harness(Path(td))
         h.add_traffic_light({"x": 2.0, "y": 0.0, "approach_yaw": 0.0, "name": "东口"})
         h.update_traffic_light_detection({"state": "RED", "raw_state": "RED", "streak": 4, "area": 120, "ts": time.time()})
-        h.pose = {"available": True, "x": 1.85, "y": 0.0, "yaw": 0.0}
+        h.pose = {"available": True, "x": 1.45, "y": 0.0, "yaw": 0.0}
         h.nav_state["active"] = True
         h.nav_state["state"] = "NAVIGATING"
         h.nav_state["path"] = right_path
@@ -214,7 +214,7 @@ def test_8_straight_left_red_stop_green_go_and_yellow_pass():
 
         # YELLOW never stops
         h.update_traffic_light_detection({"state": "YELLOW", "raw_state": "YELLOW", "streak": 5, "area": 140, "ts": time.time()})
-        h.pose = {"available": True, "x": 1.80, "y": 0.0, "yaw": 0.0}
+        h.pose = {"available": True, "x": 1.45, "y": 0.0, "yaw": 0.0}
         h._run_nav_tick_locked(time.monotonic())
         assert h.nav_state["state"] == "NAVIGATING" and h.nav_state["vx"] >= 150
 
@@ -239,7 +239,7 @@ def test_9_radar_obstacle_overrides_green_and_loop_rearm():
         res = h.add_traffic_light({"x": 2.0, "y": 0.0, "approach_yaw": 0.0})
         tl_id = res["item"]["id"]
         h.update_traffic_light_detection({"state": "GREEN", "raw_state": "GREEN", "streak": 5, "area": 150, "ts": time.time()})
-        h.pose = {"available": True, "x": 1.80, "y": 0.0, "yaw": 0.0}
+        h.pose = {"available": True, "x": 1.45, "y": 0.0, "yaw": 0.0}
         h.scan_points = [(0.30, -0.02), (0.30, 0.0), (0.30, 0.02), (0.31, 0.01)]
         h.last_scan_ts = time.monotonic()
         h.nav_state["active"] = True
@@ -323,7 +323,7 @@ def test_13_red_wait_survives_watchdog_and_resumes_on_green_color_and_pos():
             # Car was actively driving before hitting red light
             h._drive_active = True
             h._last_drive_mono = time.monotonic() - 0.1
-            h.pose = {"available": True, "x": 1.88, "y": 0.0, "yaw": 0.0}
+            h.pose = {"available": True, "x": 1.45, "y": 0.0, "yaw": 0.0}
             h.update_traffic_light_detection({"state": "RED", "raw_state": "RED", "streak": 5, "area": 150, "source": src_kind, "ts": time.time()})
             h._run_nav_tick_locked(time.monotonic())
 
@@ -481,6 +481,105 @@ def test_17_misaligned_annotation_yaw_still_classifies_straight():
     print(f"PASS test_17_misaligned_annotation_yaw_still_classifies_straight (intent={intent}, delta={delta_deg:+.1f}deg)")
 
 
+
+def test_18_wide_stopline_borrow_lane_triggers_and_opposite_ignored():
+    """Borrowing opposite lane (lateral=0.85m <= 0.80+0.15=0.95m) in forward direction MUST trigger RED stop; same spot heading 180 deg MUST be ignored."""
+    import math
+    with tempfile.TemporaryDirectory() as td:
+        h = _Harness(Path(td))
+        h.nav_state["cfg"]["obs_enabled"] = False
+        h.add_traffic_light({"x": 2.0, "y": 0.0, "approach_yaw": 0.0, "name": "宽停止线路口"})
+        h.update_traffic_light_detection({"state": "RED", "raw_state": "RED", "streak": 4, "area": 120, "ts": time.time()})
+        h.nav_state["active"] = True
+        h.nav_state["state"] = "NAVIGATING"
+        h.nav_state["path"] = [[0.0, 0.85], [1.0, 0.85], [2.0, 0.85], [3.5, 0.85]]
+        h.nav_state["goal"] = [3.5, 0.85]
+
+        # 1) Forward direction (yaw=0) with lateral offset 0.85m (borrowing lane!), front bumper at 1.85m (0.15m before x=2.0) -> MUST STOP
+        h.pose = {"available": True, "x": 1.45, "y": 0.85, "yaw": 0.0}
+        h._run_nav_tick_locked(time.monotonic())
+        assert h.nav_state["state"] == "TRAFFIC_LIGHT_WAIT" and h.nav_state["vx"] == 0, h.nav_state
+
+        # 2) Same borrowed-lane spot heading OPPOSITE direction (yaw=pi, 180 deg) -> MUST IGNORE and keep driving!
+        h2 = _Harness(Path(td))
+        h2.nav_state["cfg"]["obs_enabled"] = False
+        h2.add_traffic_light({"x": 2.0, "y": 0.0, "approach_yaw": 0.0, "name": "宽停止线路口"})
+        h2.update_traffic_light_detection({"state": "RED", "raw_state": "RED", "streak": 4, "area": 120, "ts": time.time()})
+        h2.nav_state["active"] = True
+        h2.nav_state["state"] = "NAVIGATING"
+        h2.nav_state["path"] = [[3.5, 0.85], [2.0, 0.85], [1.0, 0.85], [0.0, 0.85]]
+        h2.nav_state["goal"] = [0.0, 0.85]
+        h2.pose = {"available": True, "x": 1.45, "y": 0.85, "yaw": math.pi}
+        h2._run_nav_tick_locked(time.monotonic())
+        assert h2.nav_state["state"] == "NAVIGATING" and h2.nav_state["vx"] >= 150, f"Opposite lane wrongly stopped: {h2.nav_state}"
+    print("PASS test_18_wide_stopline_borrow_lane_triggers_and_opposite_ignored")
+
+
+def test_19_front_bumper_offset_stops_before_line():
+    """With lidar_to_front_m=0.40m and tl_stop_dist_m=0.25m, robot stops when lidar center is ~0.65m before line (front bumper 0.25m before line, never protruding)."""
+    with tempfile.TemporaryDirectory() as td:
+        h = _Harness(Path(td))
+        h.nav_state["cfg"]["obs_enabled"] = False
+        h.nav_state["cfg"]["lidar_to_front_m"] = 0.40
+        h.nav_state["cfg"]["tl_stop_dist_m"] = 0.25
+        h.add_traffic_light({"x": 2.0, "y": 0.0, "approach_yaw": 0.0, "name": "前悬测距路口"})
+        h.update_traffic_light_detection({"state": "RED", "raw_state": "RED", "streak": 4, "area": 120, "ts": time.time()})
+        h.nav_state["active"] = True
+        h.nav_state["state"] = "NAVIGATING"
+        h.nav_state["path"] = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.5, 0.0]]
+        h.nav_state["goal"] = [3.5, 0.0]
+
+        # Lidar center at x=1.00 (center_along=1.00m -> front_dist=0.60m > 0.25m) -> RED_APPROACH (still moving smoothly)
+        h.pose = {"available": True, "x": 1.00, "y": 0.0, "yaw": 0.0}
+        h._run_nav_tick_locked(time.monotonic())
+        assert h.nav_state["state"] == "NAVIGATING" and h.nav_state["tl_state"]["action"] == "RED_APPROACH", h.nav_state
+
+        # Lidar center at x=1.36 (center_along=0.64m -> front_dist=0.24m <= 0.25m) -> STOPS BEFORE LINE!
+        h.pose = {"available": True, "x": 1.36, "y": 0.0, "yaw": 0.0}
+        h._run_nav_tick_locked(time.monotonic())
+        assert h.nav_state["state"] == "TRAFFIC_LIGHT_WAIT" and h.nav_state["vx"] == 0, h.nav_state
+        assert abs(h.nav_state["tl_state"]["along_m"] - 0.24) < 0.02, h.nav_state["tl_state"]
+    print("PASS test_19_front_bumper_offset_stops_before_line (lidar_dist=0.64m, front_dist=0.24m)")
+
+
+
+
+def test_20_direct_green_pass_announces_once():
+    """Approaching intersection directly on GREEN (without prior RED wait) announces tl_green_go once and never repeats in the same intersection."""
+    class _SpyAnnouncer:
+        def __init__(self):
+            self.calls = []
+        def announce(self, key, force=False):
+            self.calls.append(key)
+            return True
+
+    with tempfile.TemporaryDirectory() as td:
+        h = _Harness(Path(td))
+        spy = _SpyAnnouncer()
+        h.announcer = spy
+        h.nav_state["cfg"]["obs_enabled"] = False
+        h.add_traffic_light({"x": 2.0, "y": 0.0, "approach_yaw": 0.0, "name": "直接绿灯路口"})
+        h.update_traffic_light_detection({"state": "GREEN", "raw_state": "GREEN", "streak": 4, "area": 130, "ts": time.time()})
+        h.nav_state["active"] = True
+        h.nav_state["state"] = "NAVIGATING"
+        h.nav_state["path"] = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.5, 0.0]]
+        h.nav_state["goal"] = [3.5, 0.0]
+
+        # First tick inside trigger corridor on GREEN -> announces tl_green_go once
+        h.pose = {"available": True, "x": 1.10, "y": 0.0, "yaw": 0.0}
+        h._run_nav_tick_locked(time.monotonic())
+        assert h.nav_state["state"] == "NAVIGATING" and h.nav_state["vx"] >= 150, h.nav_state
+        assert h.nav_state["tl_state"]["action"] == "GREEN_GO", h.nav_state["tl_state"]
+        assert spy.calls == ["tl_green_go"], f"Expected 1 tl_green_go, got {spy.calls}"
+
+        # Second tick closer to line -> already in _tl_cleared_ids -> CLEARED, no duplicate announce
+        h.pose = {"available": True, "x": 1.35, "y": 0.0, "yaw": 0.0}
+        h._run_nav_tick_locked(time.monotonic())
+        assert h.nav_state["state"] == "NAVIGATING" and h.nav_state["tl_state"]["action"] == "CLEARED", h.nav_state["tl_state"]
+        assert spy.calls == ["tl_green_go"], f"Unexpected duplicate announce: {spy.calls}"
+    print("PASS test_20_direct_green_pass_announces_once")
+
+
 if __name__ == "__main__":
     test_1_stage2_top_red_bot_green_and_debounce()
     test_2_middle_zone_yellow_and_dark_orange_ignored()
@@ -499,4 +598,7 @@ if __name__ == "__main__":
     test_15_close_range_2lamp_fallback_when_yolo_empty_and_negatives()
     test_16_side_face_green_does_not_override_front_red()
     test_17_misaligned_annotation_yaw_still_classifies_straight()
-    print("ALL 17 TRAFFIC LIGHT & SMOOTH TRACKING TESTS PASSED")
+    test_18_wide_stopline_borrow_lane_triggers_and_opposite_ignored()
+    test_19_front_bumper_offset_stops_before_line()
+    test_20_direct_green_pass_announces_once()
+    print("ALL 20 TRAFFIC LIGHT & SMOOTH TRACKING TESTS PASSED")

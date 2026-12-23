@@ -260,9 +260,10 @@ function drawNavRoutes() {
     const [sx, sy] = w2s(tl.x, tl.y);
     const ay = Number(tl.approach_yaw || 0);
     const ca = Math.cos(ay), sa = Math.sin(ay);
-    // Stop line perpendicular to approach_yaw (0.45m wide)
-    const [lx1, ly1] = w2s(tl.x - sa * 0.25, tl.y + ca * 0.25);
-    const [lx2, ly2] = w2s(tl.x + sa * 0.25, tl.y - ca * 0.25);
+    // Stop line perpendicular to approach_yaw (real full-road width = 2 * tl_stopline_half_width_m)
+    const slHalfW = Number(tl.stopline_half_width_m || (navPanel.nav && navPanel.nav.tl_stopline_half_width_m) || 0.80);
+    const [lx1, ly1] = w2s(tl.x - sa * slHalfW, tl.y + ca * slHalfW);
+    const [lx2, ly2] = w2s(tl.x + sa * slHalfW, tl.y - ca * slHalfW);
     ctx.beginPath();
     ctx.strokeStyle = '#dc2626';
     ctx.lineWidth = 4;
@@ -397,7 +398,7 @@ if (navElem('route-stop')) {
   function fillTuneForm(cfg) {
     if (!cfg) return;
     buildTuneRows();
-    ['obs_enabled', 'obs_auto_resume', 'behind_enabled', 'tl_enabled', 'tl_stop_on_yellow', 'tl_draw_overlay'].forEach((bk) => {
+    ['obs_enabled', 'obs_auto_resume', 'behind_enabled', 'tl_enabled', 'tl_stop_on_yellow', 'tl_draw_overlay', 'voice_enabled'].forEach((bk) => {
       const cb = document.getElementById('t-' + bk);
       if (cb && cfg[bk] !== undefined) cb.checked = !!cfg[bk];
     });
@@ -413,7 +414,7 @@ if (navElem('route-stop')) {
 
   function collectTuneForm() {
     const out = {};
-    ['obs_enabled', 'obs_auto_resume', 'behind_enabled', 'tl_enabled', 'tl_stop_on_yellow', 'tl_draw_overlay'].forEach((bk) => {
+    ['obs_enabled', 'obs_auto_resume', 'behind_enabled', 'tl_enabled', 'tl_stop_on_yellow', 'tl_draw_overlay', 'voice_enabled'].forEach((bk) => {
       const cb = document.getElementById('t-' + bk);
       if (cb) out[bk] = !!cb.checked;
     });
@@ -483,6 +484,34 @@ if (navElem('route-stop')) {
       if (fb) fb.textContent = '';
     } catch (e) {
       if (fb) fb.textContent = '读取参数失败：' + e;
+    }
+  };
+
+
+  window.testVoiceFromModal = async function testVoiceFromModal() {
+    const fb = document.getElementById('tune-feedback');
+    const sel = document.getElementById('tune-voice-test-key');
+    const key = (sel && sel.value) || 'tl_green_go';
+    try {
+      // Hot-apply current modal voice settings before auditioning so volume changes are heard immediately
+      await fetch('/api/nav/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(collectTuneForm()),
+      });
+      const res = await fetch('/api/voice/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key, force: true }),
+      });
+      const d = await res.json();
+      if (fb) {
+        fb.textContent = d.ok
+          ? `🔊 已触发车端试听：${(d.voice && d.voice.last_voice_text) || key} (音量 ${d.voice && d.voice.volume_pct != null ? d.voice.volume_pct : '--'}%)`
+          : '试听触发失败';
+      }
+    } catch (e) {
+      if (fb) fb.textContent = '试听请求失败：' + e;
     }
   };
 

@@ -208,13 +208,19 @@ class NavRouteMixin:
         "corner_slow_20": (0.50, 1.0),
         "tl_trigger_dist_m": (0.50, 3.00),
         "tl_stop_dist_m": (0.10, 0.80),
-        "tl_lane_half_width_m": (0.20, 1.00),
-        "tl_yaw_tol_deg": (15.0, 60.0),
+        "tl_lane_half_width_m": (0.20, 1.50),
+        "tl_stopline_half_width_m": (0.25, 1.50),
+        "robot_width_m": (0.15, 0.60),
+        "lidar_to_front_m": (0.00, 0.80),
+        "tl_yaw_tol_deg": (15.0, 75.0),
         "tl_turn_deg": (20.0, 65.0),
         "tl_roi_top": (0.00, 0.45),
         "tl_roi_bottom": (0.25, 0.90),
         "tl_timeout_s": (0.5, 5.0),
         "tl_yolo_conf": (0.08, 0.60),
+        "voice_obs_cooldown_s": (1.0, 30.0),
+        "voice_low_battery_v": (10.5, 12.2),
+        "voice_battery_cooldown_s": (10.0, 300.0),
     }
     _NAV_INT_BOUNDS = {
         "max_vx": (150, 300),
@@ -225,8 +231,9 @@ class NavRouteMixin:
         "steer_center_cmd": (-650, -150),
         "tl_min_area": (8, 500),
         "tl_debounce_frames": (1, 8),
+        "voice_volume_pct": (0, 150),
     }
-    _NAV_BOOL_KEYS = ("use_keepout", "obs_enabled", "obs_auto_resume", "behind_enabled", "tl_enabled", "tl_stop_on_yellow", "tl_draw_overlay")
+    _NAV_BOOL_KEYS = ("use_keepout", "obs_enabled", "obs_auto_resume", "behind_enabled", "tl_enabled", "tl_stop_on_yellow", "tl_draw_overlay", "voice_enabled")
 
     def _default_nav_cfg(self) -> dict:
         return {
@@ -258,8 +265,11 @@ class NavRouteMixin:
             "tl_draw_overlay": True,
             "tl_trigger_dist_m": 1.20,
             "tl_stop_dist_m": 0.25,
-            "tl_lane_half_width_m": 0.45,
-            "tl_yaw_tol_deg": 35.0,
+            "tl_lane_half_width_m": 0.80,
+            "tl_stopline_half_width_m": 0.80,
+            "robot_width_m": 0.30,
+            "lidar_to_front_m": 0.40,
+            "tl_yaw_tol_deg": 55.0,
             "tl_turn_deg": 45.0,
             "tl_roi_top": 0.05,
             "tl_roi_bottom": 0.58,
@@ -267,6 +277,11 @@ class NavRouteMixin:
             "tl_debounce_frames": 3,
             "tl_timeout_s": 2.0,
             "tl_yolo_conf": 0.18,
+            "voice_enabled": True,
+            "voice_volume_pct": 100,
+            "voice_obs_cooldown_s": 5.0,
+            "voice_low_battery_v": 11.4,
+            "voice_battery_cooldown_s": 60.0,
         }
 
     def _sanitize_nav_cfg_updates(self, body: dict) -> dict:
@@ -361,6 +376,7 @@ class NavRouteMixin:
             log_fn=_log_fn,
             detect_hardware=hasattr(self, "get_logger"),
         )
+        self.announcer.apply_config(self.nav_state["cfg"])
 
     def _reset_nav_pid(self):
         self._nav_int = self._nav_prev_alpha = self._nav_prev_ts = self._nav_d_filt = 0.0
@@ -621,6 +637,8 @@ class NavRouteMixin:
         defaults = self._default_nav_cfg()
         with self.lock:
             self.nav_state["cfg"] = dict(defaults)
+            if hasattr(self, "announcer"):
+                self.announcer.apply_config(self.nav_state["cfg"])
         if save_disk:
             return self.save_nav_config()
         return {"ok": True, "cfg": dict(defaults)}
@@ -640,6 +658,7 @@ class NavRouteMixin:
                     "last_voice_text": vsnap.get("last_voice_text", ""),
                     "last_voice_ts": vsnap.get("last_voice_ts", 0.0),
                     "voice_device": vsnap.get("voice_device", "none"),
+                    "tl_stopline_half_width_m": float(self.nav_state["cfg"].get("tl_stopline_half_width_m", 0.80)),
                     "relocalizing": self.relocalizing,
                     "relocalize_msg": self.relocalize_msg}
 
@@ -1025,7 +1044,8 @@ class NavRouteMixin:
         try:
             c6 = (self.uart_mon.get_snapshot().get("c63a") or {})
             vv = float(c6.get("voltage_v") or 0.0)
-            if 5.0 < vv < 11.4:
+            low_v_thr = float(cfg.get("voice_low_battery_v", 11.4))
+            if 5.0 < vv < low_v_thr:
                 if not getattr(self, "_low_batt_since", 0.0):
                     self._low_batt_since = now
                 elif (now - self._low_batt_since) >= 3.0 and hasattr(self, "announcer"):
@@ -1180,9 +1200,11 @@ class NavRouteMixin:
         if tl_enabled and self._tl_items:
             match = evaluate_traffic_light_corridor(
                 x, y, yaw, self._tl_items,
-                default_trigger_dist_m=float(cfg.get("tl_trigger_dist_m", 1.30)),
-                default_lane_half_width_m=float(cfg.get("tl_lane_half_width_m", 0.45)),
-                default_yaw_tol_deg=float(cfg.get("tl_yaw_tol_deg", 35.0)),
+                default_trigger_dist_m=float(cfg.get("tl_trigger_dist_m", 1.20)),
+                default_lane_half_width_m=float(cfg.get("tl_stopline_half_width_m", 0.80)),
+                default_yaw_tol_deg=float(cfg.get("tl_yaw_tol_deg", 55.0)),
+                robot_width_m=float(cfg.get("robot_width_m", 0.30)),
+                lidar_to_front_m=float(cfg.get("lidar_to_front_m", 0.40)),
             )
             if match is not None:
                 tl_item = match["tl"]
@@ -1226,16 +1248,21 @@ class NavRouteMixin:
                         self._tl_cleared_ids.add(tl_id)
                         self._tl_wait_logged_id = None
                         tl_st["action"] = "GREEN_GO"
+                        if hasattr(self, "announcer"):
+                            self.announcer.announce("tl_green_go")
                         if was_waiting:
                             nav["state"] = "NAVIGATING"
-                            if hasattr(self, "announcer"):
-                                self.announcer.announce("tl_green_go")
                             # Reset PID derivative/integral clock after long red-light stop
                             self._nav_prev_ts = 0.0
                             self._nav_int = 0.0
                             if hasattr(self, "get_logger"):
                                 self.get_logger().info(
-                                    f"[TL] 绿灯放行恢复起步: {tl_name}({intent_cn}) source={det_src} along={along_before:.2f}m"
+                                    f"[TL] 绿灯放行恢复起步: {tl_name}({intent_cn}) source={det_src} 车头距线={along_before:.2f}m"
+                                )
+                        else:
+                            if hasattr(self, "get_logger"):
+                                self.get_logger().info(
+                                    f"[TL] 绿灯直接通行: {tl_name}({intent_cn}) source={det_src} 车头距线={along_before:.2f}m"
                                 )
                     elif is_red:
                         if along_before <= tl_stop_d or nav["state"] == "TRAFFIC_LIGHT_WAIT":
@@ -1246,12 +1273,12 @@ class NavRouteMixin:
                                     self.announcer.announce("tl_red_wait")
                                 self._record_stop_event_locked(
                                     "TRAFFIC_LIGHT_WAIT",
-                                    f"红绿灯停车({tl_name}·{intent_cn}): {det_light} 距停止线 {along_before:.2f}m",
+                                    f"红绿灯停车({tl_name}·{intent_cn}): {det_light} 车头距停止线 {along_before:.2f}m",
                                     detail={"tl_id": tl_id, "tl_name": tl_name, "intent": intent, "light": det_light, "along_m": round(along_before, 2), "source": det_src},
                                 )
                                 if hasattr(self, "get_logger"):
                                     self.get_logger().info(
-                                        f"[TL] 进入红灯等待: {tl_name}({intent_cn}) source={det_src} along={along_before:.2f}m"
+                                        f"[TL] 进入红灯等待: {tl_name}({intent_cn}) source={det_src} 车头距线={along_before:.2f}m"
                                     )
                             c_cmd = int(cfg.get("steer_center_cmd", CENTER_CMD))
                             ures = self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
@@ -1266,7 +1293,7 @@ class NavRouteMixin:
                                 state="TRAFFIC_LIGHT_WAIT",
                                 vx=0,
                                 steer=c_cmd,
-                                msg=f"🚦 {tl_name}({intent_cn}) 红灯等待中 · 距停止线 {along_before:.2f}m · 等待变绿",
+                                msg=f"🚦 {tl_name}({intent_cn}) 红灯等待中 · 车头距停止线 {along_before:.2f}m · 等待变绿",
                             )
                             return
                         else:

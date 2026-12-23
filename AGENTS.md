@@ -90,16 +90,16 @@
   - `perception/traffic_light_detector.py`：Stage 1 `YOLOv8n TensorRT FP16`（COCO `cls=9` 竖直灯箱检测，`area >= 100 px`、`y_center <= max(tl_roi_bottom, 0.80)`，多灯柱选最近主灯；YOLO 漏检近距双灯时自动启用 `detect_poles_fallback()` 黑箱+强色亮核兜底 `POLE(FB)`）+ Stage 2 分区判色（上 `0~40%` 判 `RED`、中 `40~60%` 跳过、下 `60~100%` 判 `GREEN`，含 `rel_x < 0.22 / > 0.78` 贴边侧面灯降权与中心区 `RED` Fail-Safe 优先；近中距 Level 1 强色亮核优先，远距过曝白芯切换 Level 2 位置辅助 `TL:RED(POS)`/`TL:GREEN(POS)`；`classify_intersection_turn()` 使用路线真实入路口切向 `theta_in` 防手偏误判右转；兼容三灯/双灯，含 3 帧消抖与 2 帧运动保持）；
   - `web_console/nav_route_mixin.py`：巡航启动自动执行保形平滑 + `0.05 m` 等距重采样（`_smooth_and_resample_path`）、连续线段正交投影前瞻（`_project_and_lookahead_locked`）、直道微误差死区（`< 2.5 cm` 且 `< 2°`）与自适应舵角限幅（直道 `180/0.1s`、弯道 `380/0.1s`）；主动零速等待（`TRAFFIC_LIGHT_WAIT` / `OBSTACLE_PAUSE`）时清除 `_drive_active = False` 防止死人看门狗 300 ms 误杀导航；
   - `perception/lane_vision/nodes/csi_lane_node.py`：默认 `CSI_FPS=12` 且默认跳过未用的重型车道拟合（CPU `~18.9%`，`CSI_ENABLE_LANE_FIT=1` 可恢复）；`server.py` `/api/camera/stream` 采用 `lane_seq` 事件驱动限频 `<= 8 FPS`；
-  - `eval/test_traffic_light.py`（17 项）与 `eval/test_voice_announcer.py`（4 项）：共 **21 项**离线回归测试；
+  - `eval/test_traffic_light.py`（20 项）与 `eval/test_voice_announcer.py`（5 项）：共 **25 项**离线回归测试；
   - `config/traffic_lights/<map_id>.json`：绑定 `self.active_map` 按地图 ID 自动切换保存的红绿灯标注（`:18080` 「🚦 标注红绿灯 / ↩️ 撤销 / 🗑️ 清空红绿灯」及逐条删除，`/api/nav/traffic_lights{,/add,/delete,/undo,/clear}`）。
 - **本地模型与换机须知**：TensorRT 引擎 `~/VoxGuard/models/yolov8n_fp16.engine`（及 `models/*.{pt,onnx}`）已加入 `.gitignore` 不入库；若换机或重装 JetPack，需从只读底座 `/home/nvidia/jetson_robot_ws/vision_lane/models/yolov8n.pt` 复制至 `~/VoxGuard/models/` 后重新导出 FP16 `.engine`（缺失 `.engine` 时自动安全降级至 `yolov8n.pt` FP16）。
-- **红绿灯业务与安全规则**：仅 `RED` 触发停止线前 `TRAFFIC_LIGHT_WAIT` 等待变绿续跑（保持 `nav.active = true`，绿灯放行后写入 `_tl_cleared_ids` 驶离 `> 1.5 m` 重布防）；**黄灯（`YELLOW`）全程忽略按正常通行处理**；巡航路线过路口**右转（`RIGHT_TURN`）自动豁免不看灯**，仅直行与左转看灯；安全优先级硬底线为 **`E-STOP > 串口看门狗 > 雷达避障 (OBSTACLE_STOP) > 红绿灯 (TRAFFIC_LIGHT_WAIT)`**。
+- **红绿灯业务与安全规则**：`evaluate_traffic_light_corridor()` 采用全车道宽带停止线（`tl_stopline_half_width_m=0.80 m`，画布实宽 `1.60 m`）+ 车身包络扫线（`robot_width_m=0.30 m`，有效半宽 `0.95 m`）+ 车头前悬测距（`lidar_to_front_m=0.40 m`）+ `±55°` 严格驶入方向门控；仅 `RED` 触发停止线前 `TRAFFIC_LIGHT_WAIT` 等待变绿续跑（保持 `nav.active = true`，绿灯放行后写入 `_tl_cleared_ids` 驶离 `> 1.5 m` 重布防）；**黄灯（`YELLOW`）全程忽略按正常通行处理**；巡航路线过路口**右转（`RIGHT_TURN`）自动豁免不看灯**，仅直行与左转看灯；安全优先级硬底线为 **`E-STOP > 串口看门狗 > 雷达避障 (OBSTACLE_STOP) > 红绿灯 (TRAFFIC_LIGHT_WAIT)`**。
 
 
 ### 5.5 Orin 车端离线中文语音播报
-- **核心模块与素材**：`web_console/voice_announcer.py` + `assets/audio/*.wav`（8 条轻量离线 `.wav` 已纳入 Git，拉取即用）；
-- **运行机制**：自动探测物理 USB 音箱（`pulse:alsa_output.usb-0c76_USB_PnP_Audio_Device-00.analog-stereo` / `aplay -D plughw:0,0`，无设备静默降级），单守护线程 + 长度 1 覆盖槽非阻塞播报（`< 0.1 ms`），独立冷却（`obs_pause 5s`、`low_battery 60s`、其余 `1.5s`），支持 `VOXGUARD_VOICE_ENABLED=0` 关闭；
-- **接口与状态**：在巡航边沿切换点触发 8 类事件（`nav_start`、`tl_red_wait`、`tl_green_go`、`tl_right_exempt`、`obs_pause`、`low_battery`、`nav_arrived`、`estop`），提供 `POST /api/voice/test` 试听并在 `/api/nav/status` 中返回 `last_voice_text` 与 `voice_device`。
+- **核心模块与素材**：`web_console/voice_announcer.py` + `assets/audio/*.wav`（8 条 `zh-CN-XiaoxiaoNeural` 离线 `.wav` 经 EBU R128 响度归一化至 `-14.3 ~ -15.1 dBFS`，已纳入 Git，拉取即用）；
+- **运行机制**：自动探测物理 USB 音箱（`pulse:alsa_output.usb-0c76_USB_PnP_Audio_Device-00.analog-stereo` / `aplay -D plughw:0,0`，无设备静默降级），单守护线程 + 长度 1 覆盖槽非阻塞播报（`< 0.1 ms`），独立冷却（`obs_pause 5s`、`low_battery 60s`、`tl_green_go 3.0s`、其余 `1.5s`），支持通过 `:18080` 调参弹窗与 `config/nav_tuning.json` 热更新开关、音量百分比（`0~150%`）、冷却及低电阈值（亦支持 `VOXGUARD_VOICE_ENABLED=0`）；
+- **接口与状态**：在巡航边沿切换点触发 8 类事件（含直接绿灯首次通过与红转绿恢复起步双路径触发 `tl_green_go`），提供 `POST /api/voice/test` 及调参弹窗内试听按钮，并在 `/api/nav/status` 中返回 `last_voice_text` 与 `voice_device`。
 
 ---
 
@@ -110,7 +110,7 @@
 - 稳定定位脚本 `start_stable_localization.sh` 上线，根治 v5.0 无轮速 `AMBIGUOUS|S3` 死锁（8 项回归全过，单帧均值 `20.86 ms`，`/imu/data` 回升至 `50.16 Hz`）；
 - 排查并解决寻迹中途单飞点误停，上线 `:18080`「保护 & PID 调参」弹窗与 `config/nav_tuning.json` 原子持久化（7 项单测全过），完成实车寻迹首跑验证；
 - `:18080` / `:8080` / `:8081` 用户级 `systemd` 自启（`Linger=yes`）稳定运行；
-- CSI 两阶段 TensorRT FP16 红绿灯识别（含远距 Level 2 位置辅助）、`:18080` 地图路口标注与直/左看灯+右转豁免+黄灯放行巡航联动、连续平滑寻迹、CSI/图传降载优化及 Orin 车端离线语音播报（21 项单测全过）。
+- CSI 两阶段 TensorRT FP16 红绿灯识别（含远距 Level 2 位置辅助）、`:18080` 地图路口标注与直/左看灯+右转豁免+黄灯放行巡航联动、连续平滑寻迹、CSI/图传降载优化及 Orin 车端离线语音播报（25 项单测全过，含全车道宽带停止线包络、EBU R128 统一响度语音调参及直接绿灯播报）。
 
 ### 待办（按优先级）
 1. **实车多圈精调与舵机核对（`FT-04` / `FT-05` 尾项）**：架空确认舵机零点与左右极限；在当前首跑基线上连跑 3 圈观察弯道 `CTE` 微调 PID；

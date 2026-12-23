@@ -75,9 +75,38 @@ def test_4_all_8_wav_assets_exist():
     print(f"PASS test_4_all_8_wav_assets_exist ({len(VOICE_PHRASES)} wav files verified)")
 
 
+
+def test_5_apply_config_hot_update():
+    with tempfile.TemporaryDirectory() as td:
+        ann = VoiceAnnouncer(Path(td), enabled=True, player_cmd=["paplay", "--device=usb0"], device_label="pulse:usb0")
+        ann.apply_config({
+            "voice_enabled": True,
+            "voice_volume_pct": 125,
+            "voice_obs_cooldown_s": 12.0,
+            "voice_battery_cooldown_s": 90.0,
+        })
+        snap = ann.get_snapshot()
+        assert snap["volume_pct"] == 125
+        assert snap["obs_cooldown_s"] == 12.0
+        assert snap["battery_cooldown_s"] == 90.0
+        cmd = ann._build_play_cmd(Path(td) / "tl_green_go.wav")
+        assert cmd is not None and f"--volume={int(round(65536 * 1.25))}" in cmd, cmd
+
+        # Volume 0% mutes playback safely
+        ann.apply_config({"voice_volume_pct": 0})
+        assert ann._build_play_cmd(Path(td) / "tl_green_go.wav") is None
+
+        # Hot disable blocks announce()
+        ann.apply_config({"voice_enabled": False})
+        assert ann.announce("tl_green_go") is False
+        ann.close()
+    print("PASS test_5_apply_config_hot_update")
+
+
 if __name__ == "__main__":
     test_1_non_blocking_latency_and_log()
     test_2_cooldown_prevents_spam()
     test_3_missing_device_and_bad_cmd_safe_degrade()
     test_4_all_8_wav_assets_exist()
-    print("ALL 4 VOICE ANNOUNCER TESTS PASSED")
+    test_5_apply_config_hot_update()
+    print("ALL 5 VOICE ANNOUNCER TESTS PASSED")

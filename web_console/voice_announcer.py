@@ -30,7 +30,7 @@ VOICE_PHRASES: dict[str, str] = {
     "obs_pause": "前方有障碍物，请让行",
     "low_battery": "电量较低，请及时充电",
     "nav_arrived": "已到达目的地",
-    "estop": "已急停",
+    "estop": "已紧急停车",
 }
 
 VOICE_COOLDOWNS: dict[str, float] = {
@@ -38,7 +38,7 @@ VOICE_COOLDOWNS: dict[str, float] = {
     "low_battery": 60.0,
     "nav_start": 1.5,
     "tl_red_wait": 1.5,
-    "tl_green_go": 1.5,
+    "tl_green_go": 3.0,
     "tl_right_exempt": 1.5,
     "nav_arrived": 1.5,
     "estop": 1.5,
@@ -134,6 +134,8 @@ class VoiceAnnouncer:
         self._stop_evt = threading.Event()
         self._last_trigger_mono: dict[str, float] = {}
 
+        self.volume_pct = 100
+        self._cooldowns = dict(VOICE_COOLDOWNS)
         self.last_voice_key = ""
         self.last_voice_text = ""
         self.last_voice_ts = 0.0
@@ -152,6 +154,31 @@ class VoiceAnnouncer:
                 pass
         logger.info(msg)
 
+    def apply_config(self, cfg: dict[str, Any] | None) -> dict[str, Any]:
+        """Hot-apply voice tuning parameters without restarting service."""
+        if not isinstance(cfg, dict):
+            return self.get_snapshot()
+        env_force_off = os.environ.get("VOXGUARD_VOICE_ENABLED", "1").strip().lower() in ("0", "false", "no", "off")
+        with self._lock:
+            if "voice_enabled" in cfg and cfg["voice_enabled"] is not None:
+                self.enabled = False if env_force_off else bool(cfg["voice_enabled"])
+            if "voice_volume_pct" in cfg and cfg["voice_volume_pct"] is not None:
+                try:
+                    self.volume_pct = max(0, min(150, int(round(float(cfg["voice_volume_pct"])))))
+                except Exception:
+                    pass
+            if "voice_obs_cooldown_s" in cfg and cfg["voice_obs_cooldown_s"] is not None:
+                try:
+                    self._cooldowns["obs_pause"] = max(1.0, min(30.0, float(cfg["voice_obs_cooldown_s"])))
+                except Exception:
+                    pass
+            if "voice_battery_cooldown_s" in cfg and cfg["voice_battery_cooldown_s"] is not None:
+                try:
+                    self._cooldowns["low_battery"] = max(10.0, min(300.0, float(cfg["voice_battery_cooldown_s"])))
+                except Exception:
+                    pass
+        return self.get_snapshot()
+
     def announce(self, key: str, force: bool = False) -> bool:
         """Queue an offline WAV announcement without blocking. Returns True if accepted."""
         k = str(key or "").strip()
@@ -159,7 +186,8 @@ class VoiceAnnouncer:
             return False
         text = VOICE_PHRASES[k]
         now_mono = time.monotonic()
-        cooldown = float(VOICE_COOLDOWNS.get(k, 1.5))
+        with self._lock:
+            cooldown = float(self._cooldowns.get(k, 1.5))
 
         with self._cond:
             if not self.enabled and not force:
@@ -194,12 +222,29 @@ class VoiceAnnouncer:
             _k, _text, wav_path = item
             self._play_wav_safe(wav_path)
 
+    def _build_play_cmd(self, wav_path: Path) -> list[str] | None:
+        if not self._player_cmd:
+            return None
+        with self._lock:
+            vol_pct = self.volume_pct
+        if vol_pct <= 0:
+            return None
+        cmd = list(self._player_cmd)
+        if cmd and Path(cmd[0]).name == "paplay":
+            pa_vol = max(0, min(98304, int(round(65536 * vol_pct / 100.0))))
+            cmd.append(f"--volume={pa_vol}")
+        cmd.append(str(wav_path))
+        return cmd
+
     def _play_wav_safe(self, wav_path: Path) -> None:
-        if not self._player_cmd or not wav_path.is_file():
+        if not wav_path.is_file():
+            return
+        cmd = self._build_play_cmd(wav_path)
+        if not cmd:
             return
         try:
             subprocess.run(
-                self._player_cmd + [str(wav_path)],
+                cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=8.0,
@@ -215,6 +260,9 @@ class VoiceAnnouncer:
         with self._lock:
             return {
                 "enabled": self.enabled,
+                "volume_pct": self.volume_pct,
+                "obs_cooldown_s": self._cooldowns.get("obs_pause", 5.0),
+                "battery_cooldown_s": self._cooldowns.get("low_battery", 60.0),
                 "voice_device": self.voice_device,
                 "last_voice_key": self.last_voice_key,
                 "last_voice_text": self.last_voice_text,

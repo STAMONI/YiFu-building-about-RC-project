@@ -28,12 +28,20 @@
   "tl_trigger_dist_m": 1.2,
   "tl_stop_dist_m": 0.25,
   "tl_lane_half_width_m": 0.45,
-  "tl_yaw_tol_deg": 35.0,
+  "tl_stopline_half_width_m": 0.8,
+  "robot_width_m": 0.3,
+  "lidar_to_front_m": 0.4,
+  "tl_yaw_tol_deg": 55.0,
   "tl_turn_deg": 45.0,
   "tl_roi_top": 0.05,
   "tl_roi_bottom": 0.58,
   "tl_min_area": 25,
   "tl_debounce_frames": 3,
   "tl_timeout_s": 2.0,
-  "tl_yolo_conf": 0.18
+  "tl_yolo_conf": 0.18,
+  "voice_enabled": true,
+  "voice_volume_pct": 100,
+  "voice_obs_cooldown_s": 5.0,
+  "voice_low_battery_v": 11.4,
+  "voice_battery_cooldown_s": 60.0
 }

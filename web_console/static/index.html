@@ -803,6 +803,9 @@ async function restartMapping() {
                 </div>
                 <div class="tune-row" data-key="tl_trigger_dist_m" data-min="0.50" data-max="3.00" data-step="0.05" data-label="路口观察触发距离 (m)" data-hint="距停止线此距离内开始看灯"></div>
                 <div class="tune-row" data-key="tl_stop_dist_m" data-min="0.10" data-max="0.80" data-step="0.05" data-label="停止线前停车距离 (m)" data-hint="红灯时在此距离内刹停等待"></div>
+                <div class="tune-row" data-key="tl_stopline_half_width_m" data-min="0.25" data-max="1.50" data-step="0.05" data-label="停止线半宽 (m)" data-hint="左右各延此宽度(默认0.80m=总宽1.60m覆盖借道)"></div>
+                <div class="tune-row" data-key="robot_width_m" data-min="0.15" data-max="0.60" data-step="0.02" data-label="车身宽度 robot_width (m)" data-hint="用于计算车身包络横向扫线"></div>
+                <div class="tune-row" data-key="lidar_to_front_m" data-min="0.00" data-max="0.80" data-step="0.02" data-label="雷达至车头前悬 (m)" data-hint="按车头最前端测距防探出停止线(默认0.40m)"></div>
                 <div class="tune-row" data-key="tl_turn_deg" data-min="20" data-max="65" data-step="5" data-label="左右转判定阈值 (°)" data-hint="右转角小于 -此值 则不看灯豁免"></div>
                 <div class="tune-row" data-key="tl_roi_top" data-min="0.00" data-max="0.45" data-step="0.02" data-label="画面检测区上边界" data-hint="比例 0~1，排除最顶边缘"></div>
                 <div class="tune-row" data-key="tl_roi_bottom" data-min="0.25" data-max="0.90" data-step="0.02" data-label="画面检测区下边界" data-hint="比例 0~1，排除地面反光"></div>
@@ -810,6 +813,31 @@ async function restartMapping() {
                 <div class="tune-row" data-key="tl_min_area" data-min="8" data-max="500" data-step="5" data-label="最小灯珠像素面积" data-hint="调大可滤除远处小光点"></div>
                 <div class="tune-row" data-key="tl_debounce_frames" data-min="1" data-max="8" data-step="1" data-label="红绿灯消抖帧数" data-hint="连续 N 帧一致才切换灯色"></div>
                 <div style="margin-top:6px;border-top:1px dashed #cbd5e1;padding-top:6px;"><div style="font-size:11.5px;font-weight:600;margin-bottom:4px;">当前地图已标注红绿灯列表</div><div id="tune-tl-list" style="display:flex;flex-direction:column;gap:4px;font-size:11.5px;">暂无标注</div></div>
+              </div>
+            </details>
+            <details style="margin-top:6px;border-top:1px dashed #cbd5e1;padding-top:6px;">
+              <summary style="cursor:pointer;font-size:12px;font-weight:600;color:#0f766e;">🔊 语音播报配置（Orin 车端离线喇叭）</summary>
+              <div style="margin-top:6px;display:flex;flex-direction:column;gap:7px;">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:12px;align-items:center;">
+                  <label style="cursor:pointer;"><input type="checkbox" id="t-voice_enabled" checked /> 启用车端语音播报</label>
+                </div>
+                <div class="tune-row" data-key="voice_volume_pct" data-min="0" data-max="150" data-step="5" data-label="播放总音量 (%)" data-hint="0=静音，100=标准，最高 150%"></div>
+                <div class="tune-row" data-key="voice_obs_cooldown_s" data-min="1.0" data-max="30.0" data-step="0.5" data-label="避障播报冷却 (s)" data-hint="防止连续避障刷屏播报"></div>
+                <div class="tune-row" data-key="voice_low_battery_v" data-min="10.5" data-max="12.2" data-step="0.1" data-label="低电量报警阈值 (V)" data-hint="持续低于此电压 3s 触发播报"></div>
+                <div class="tune-row" data-key="voice_battery_cooldown_s" data-min="10" data-max="300" data-step="5" data-label="低电量播报冷却 (s)" data-hint="两次低电量提醒最小间隔"></div>
+                <div style="display:flex;gap:6px;align-items:center;margin-top:4px;padding-top:6px;border-top:1px dashed #cbd5e1;">
+                  <select id="tune-voice-test-key" style="flex:1;padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:12px;background:#fff;">
+                    <option value="tl_green_go">绿灯通行 (tl_green_go)</option>
+                    <option value="tl_red_wait">前方红灯，停车等待 (tl_red_wait)</option>
+                    <option value="tl_right_exempt">右转通行，注意安全 (tl_right_exempt)</option>
+                    <option value="nav_start">开始自动巡航 (nav_start)</option>
+                    <option value="obs_pause">前方有障碍物，请让行 (obs_pause)</option>
+                    <option value="low_battery">电量较低，请及时充电 (low_battery)</option>
+                    <option value="nav_arrived">已到达目的地 (nav_arrived)</option>
+                    <option value="estop">已紧急停车 (estop)</option>
+                  </select>
+                  <button type="button" class="btn" onclick="testVoiceFromModal()" style="border-color:#0f766e;color:#0f766e;font-weight:600;padding:3px 10px;font-size:12px;">🔊 试听</button>
+                </div>
               </div>
             </details>
           </div>
