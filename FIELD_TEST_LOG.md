@@ -117,3 +117,8 @@ flowchart LR
   - **红灯停后变绿不起步根因定位**：实车在 `路口#1`（左转，距停止线 `0.10 m`）正常刹停进入 `TRAFFIC_LIGHT_WAIT`，但 300 ms 后 `server.py` 死人看门狗误判驱动超时触发 `"看门狗停车"` 将 `nav_active` 置为 `false`；修复 `TRAFFIC_LIGHT_WAIT` / `OBSTACLE_PAUSE` 主动零速等待时清 `_drive_active = False` 后，绿灯放行（兼容 `color` 与 `pos`）恢复起步闭环通过（`test_13`）；
   - **近距双灯 Stage 1 漏检排查**：查明 `nav_tuning.json` 中 `tl_roi_bottom = 0.58` 截断中下部近距灯箱且 COCO 预训练模型偶漏近距双灯；放宽 Stage 1 至 `y_center <= 0.80` 并新增严格黑箱验证兜底 `POLE(FB)`（`1.20 <= h/w <= 5.0`、`area >= 400 px`、`median_V <= 95`），实机保持 `tensorrt_fp16` `infer_ms ≈ 23.49 ms / 8.51 fps` 且橙色椅子/斑马线零误报（`test_15`）；
   - **直道 S 形画龙诊断与平滑升级**：将离散 `0.15 m` 航点切换升级为保形平滑 + `0.05 m` 等距重采样 + 连续线段正交投影前瞻 + 直道 `< 2.5 cm / < 2°` 微误差死区 + 自适应舵角限幅（直道 `180/0.1s`、弯道 `380/0.1s`），运动学仿真从 `+6 cm` 偏线收敛 **`flips = 0`**（`test_14`）；推荐直道调参起点 `lookahead_m = 0.45~0.50 m`、`kp = 0.80~0.90`。
+
+- **[2026-12-23] 性能减负、斜视角防串光、路口切向加固与车端离线语音播报验收（已完成）**：
+  - **`:18080` 卡顿与 0.5 FPS 排障优化**：实查定位 `csi_lane_node.py` 占 `211% CPU` 饿死出帧 + `/api/camera/stream` 19 FPS 重复推旧帧致香港 DERP `Send-Q = 453 KB` 拥塞；优化后 `csi_lane_node` CPU 降至 **`18.9%`**、`camera_fps` 回升至 **`6.0~6.19 FPS`**、`Send-Q` 降至 **`17 KB`**；
+  - **四面灯柱侧面绿灯串光与 `路口#5/#6` 排障**：Stage 2 增加 `rel_x < 0.22 / > 0.78` 贴边降权与中心区 `RED` Fail-Safe 优先（`test_16`），实拍左转斜视角稳定锁 `RED`（`pole_conf=0.643`）；路线回放查明 `路口#5` 标反 `176.2°`、`路口#6` 偏 `22°` 致误判右转，改用路线真实入路口切向 `theta_in`（`test_17`）并恢复 `tl_trigger_dist_m=1.20 / tl_stop_dist_m=0.25 / tl_turn_deg=45.0`；
+  - **Orin USB 音箱离线语音实机验活**：自动接入 `pulse:alsa_output.usb-0c76_USB_PnP_Audio_Device-00.analog-stereo`，`POST /api/voice/test`（`tl_green_go`）非阻塞出声成功（`announce()` 耗时 **`0.050 ms`**），`/api/nav/status` 同步返回 `last_voice_text` 与 `voice_device`；全量 **21 / 21** 离线单测通过。

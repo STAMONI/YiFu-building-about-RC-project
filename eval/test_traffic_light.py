@@ -436,6 +436,51 @@ def test_15_close_range_2lamp_fallback_when_yolo_empty_and_negatives():
     print(f"PASS test_15_close_range_2lamp_fallback_when_yolo_empty_and_negatives (fb_bbox={rg['pole_bbox']})")
 
 
+
+def test_16_side_face_green_does_not_override_front_red():
+    """On a 4-sided pole at an oblique turn angle, a larger side-edge GREEN (rel_x < 0.22) must NOT override a centered front RED."""
+    pole = [200, 50, 260, 170]  # w=60, h=120
+    img = np.full((360, 480, 3), (115, 115, 120), dtype=np.uint8)
+    cv2.rectangle(img, (pole[0], pole[1]), (pole[2], pole[3]), (16, 16, 16), -1)
+
+    # Front-facing small RED lamp in upper-center (cx=232 => rel_x=0.53, r=6)
+    cv2.circle(img, (232, 74), 6, (20, 20, 240), -1)
+    cv2.circle(img, (232, 74), 3, (250, 250, 255), -1)
+
+    # Larger bright GREEN lamp squeezed on leftmost side face (x=202..211 => cx=206.5 => rel_x=0.11 < 0.22, area ~200 px)
+    cv2.rectangle(img, (202, 132), (211, 155), (45, 225, 35), -1)
+    cv2.rectangle(img, (204, 138), (209, 149), (245, 255, 245), -1)
+
+    res = classify_pole_lamp(img, pole)
+    assert res["state"] == "RED", f"Side-edge GREEN wrongly overrode centered front RED: {res}"
+    assert res["bbox"] is not None and res["bbox"][0] >= 220, f"Expected centered RED bbox, got {res}"
+    print(f"PASS test_16_side_face_green_does_not_override_front_red (state={res['state']}, bbox={res['bbox']}, area={res['area']})")
+
+
+
+def test_17_misaligned_annotation_yaw_still_classifies_straight():
+    """Even when manual approach_yaw is off by +22 deg on a gentle curve, route-tangent theta_in classifies it as STRAIGHT (not RIGHT_TURN)."""
+    import math
+    # Route going along -166 deg with a gentle -18 deg curve after stop line (total -39.8 deg vs bad annotation, but only -18 deg vs true route tangent!)
+    pts = []
+    # Entry segment (0..1.5m along -166 deg)
+    a_in = math.radians(-166.0)
+    a_out = math.radians(-184.0)  # gentle 18 deg right bend
+    for k in range(30):
+        s = k * 0.05
+        pts.append([s * math.cos(a_in), s * math.sin(a_in)])
+    sx, sy = pts[-1]
+    for k in range(1, 30):
+        s = k * 0.05
+        pts.append([sx + s * math.cos(a_out), sy + s * math.sin(a_out)])
+
+    bad_annotation_yaw = math.radians(-144.0)  # +22 deg off from true route (-166 deg)!
+    intent, delta_deg = classify_intersection_turn(pts, sx, sy, bad_annotation_yaw, turn_deg=35.0, looping=False)
+    assert intent == "STRAIGHT", f"Misaligned annotation yaw wrongly caused {intent} (delta={delta_deg}deg)"
+    assert abs(delta_deg) < 25.0, f"Expected true tangent delta ~-18 deg, got {delta_deg}"
+    print(f"PASS test_17_misaligned_annotation_yaw_still_classifies_straight (intent={intent}, delta={delta_deg:+.1f}deg)")
+
+
 if __name__ == "__main__":
     test_1_stage2_top_red_bot_green_and_debounce()
     test_2_middle_zone_yellow_and_dark_orange_ignored()
@@ -452,4 +497,6 @@ if __name__ == "__main__":
     test_13_red_wait_survives_watchdog_and_resumes_on_green_color_and_pos()
     test_14_straight_line_smooth_convergence_no_oscillation()
     test_15_close_range_2lamp_fallback_when_yolo_empty_and_negatives()
-    print("ALL 15 TRAFFIC LIGHT & SMOOTH TRACKING TESTS PASSED")
+    test_16_side_face_green_does_not_override_front_red()
+    test_17_misaligned_annotation_yaw_still_classifies_straight()
+    print("ALL 17 TRAFFIC LIGHT & SMOOTH TRACKING TESTS PASSED")

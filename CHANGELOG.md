@@ -31,6 +31,11 @@
     - **根治红灯停车后变绿不起步（死人看门狗误杀）**：定位实车 `TRAFFIC_LIGHT_WAIT`（及 `OBSTACLE_PAUSE`）下发零速帧未清除 `_drive_active` 导致 300 ms 后被 `_deadman_watchdog_tick()` 取消导航（`"看门狗停车"`）的根因；主动零速等待时清 `_drive_active = False` 并刷新 `_last_drive_mono`（串口写失败仍立即 `UART_ERROR`），绿灯放行（兼容 `color` 与 `pos`）写入 `_tl_cleared_ids` 防重锁（驶离 `> 1.5 m` 自动重布防）并清零 PID 积分，补充 `[TL]` 状态切换日志；
     - **连续平滑寻迹升级（消除直道 S 形画龙）**：新增 `_smooth_and_resample_path()` 保形平滑（单点最大偏移 `<= 2.5 cm`）+ `0.05 m` 等弧长重采样；新增 `_project_and_lookahead_locked()` 连续线段正交投影前瞻与真实正交 `cte_m`；加入直道微误差死区（`< 2.5 cm` 且 `< 2°` 抑制高频微调）与自适应舵角变化率限幅（直道 `180 / 0.1s`、弯道 `380 / 0.1s`）；
     - **离线回归测试**：`eval/test_traffic_light.py` 扩展至 **15 / 15** 全部通过（新增看门狗防误杀+绿灯起步、直道平滑收敛 `flips=0`、近距双灯 `POLE(FB)` 与负样本拦截测试）。
+90. **完成系统图传性能优化、四面灯柱斜视角防串光、入路口切向加固与 Orin 车端离线语音播报（12-23）**：
+    - **CSI 与图传性能大幅减负**（`perception/lane_vision/nodes/csi_lane_node.py`、`web_console/server.py`）：`csi_lane_node.py` 默认采集帧率调至 `12 fps` 并默认跳过未使用的重型 `CurveLaneDetector` 拟合（保留 `CSI_ENABLE_LANE_FIT=1` 开关），CPU 占用从 **`211%` 降至 `18.9%`**；`server.py` `/api/camera/stream` 改为 `lane_seq` 事件驱动且限频 `<= 8 FPS`，消除香港 DERP 中继下 `453 KB` 发送积压（降至 **`17 KB`**），后端出帧率从 `0.5 FPS` 恢复至 **`6.0+ FPS`**；
+    - **四面灯柱斜视角防串光与入路口切向加固**（`perception/traffic_light_detector.py`、`web_console/nav_route_mixin.py`、`config/nav_tuning.json`）：Stage 2（覆盖 Level 1 与 Level 2）对紧贴灯箱左右边缘的侧面光斑（`rel_x < 0.22` 或 `> 0.78`）施加 `0.20~0.25` 显著降权，同框红绿冲突强制中心区正面 `RED` Fail-Safe 优先；`classify_intersection_turn()` 改用路线自身在停止线前 `0.50 m` 的真实切向作为 `theta_in` 防手偏误判右转豁免；恢复安全默认参数 `tl_trigger_dist_m = 1.20`、`tl_stop_dist_m = 0.25`、`tl_turn_deg = 45.0`；
+    - **Orin 车端离线中文语音播报**（`web_console/voice_announcer.py`、`assets/audio/*.wav`）：预生成 8 条离线中文 `.wav`（`nav_start`、`tl_red_wait`、`tl_green_go`、`tl_right_exempt`、`obs_pause`、`low_battery`、`nav_arrived`、`estop`，已纳入版本控制），自动选定 `USB PnP Audio Device`（`pulse:alsa_output.usb-0c76_USB_PnP_Audio_Device-00.analog-stereo`），单守护线程 + 长度 1 覆盖槽严格非阻塞播报（实测 `0.050 ms`），支持独立冷却（`obs_pause 5s`、`low_battery 60s`、其余 `1.5s`）、`VOXGUARD_VOICE_ENABLED=0` 开关、边沿触发及 `POST /api/voice/test` 试听接口；
+    - **离线回归测试**：累计 **21 / 21** 全部通过（`eval/test_traffic_light.py` 17 项 + `eval/test_voice_announcer.py` 4 项）。
 
 ---
 

@@ -618,6 +618,8 @@ class WebVizNode(NavRouteMixin, Node):
             epoch = self._drive_epoch
         self._cancel_nav2_async()
         self._vox_push_event("急停已锁存：已发布 ROS 零速并尝试取消 Nav2", "warn")
+        if hasattr(self, "announcer"):
+            self.announcer.announce("estop")
         return {"ok": True, "estop_latched": True, "uart_zero": bool(uart.get("ok")), "drive_epoch": epoch}
 
     def release_estop(self, epoch: str) -> dict:
@@ -2356,7 +2358,20 @@ def make_handler(ros_node: WebVizNode):
                 self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
                 self.end_headers()
                 try:
+                    last_seq = -1
+                    last_send_mono = 0.0
+                    min_interval = 0.125  # cap MJPEG stream to <= 8 FPS, only push on new lane_seq
                     while True:
+                        with ros_node.lane_cond:
+                            if ros_node.lane_seq == last_seq:
+                                ros_node.lane_cond.wait(timeout=0.35)
+                            cur_seq = ros_node.lane_seq
+                        if cur_seq == last_seq:
+                            continue
+                        now_m = time.monotonic()
+                        wait_rem = min_interval - (now_m - last_send_mono)
+                        if wait_rem > 0.005:
+                            time.sleep(wait_rem)
                         jpg, online = ros_node.get_vox_camera_jpeg()
                         if online and jpg is not None:
                             self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n")
@@ -2364,7 +2379,8 @@ def make_handler(ros_node: WebVizNode):
                             self.wfile.write(jpg)
                             self.wfile.write(b"\r\n")
                             self.wfile.flush()
-                        time.sleep(0.05)
+                            last_seq = cur_seq
+                            last_send_mono = time.monotonic()
                 except (BrokenPipeError, ConnectionResetError):
                     pass
             elif path == "/api/params":
@@ -2586,6 +2602,11 @@ def make_handler(ros_node: WebVizNode):
                 self._send_json(ros_node.clear_traffic_lights())
             elif path == "/api/nav/relocalize":
                 self._send_json(ros_node.trigger_relocalize(body))
+            elif path == "/api/voice/test":
+                key = str(body.get("key", "tl_green_go")).strip()
+                force = bool(body.get("force", True))
+                ok_a = ros_node.announcer.announce(key, force=force) if hasattr(ros_node, "announcer") else False
+                self._send_json({"ok": bool(ok_a), "key": key, "voice": ros_node.announcer.get_snapshot() if hasattr(ros_node, "announcer") else {}})
             elif path == "/api/voice":
                 val = body.get("text", "")
                 ros_node.send_voice_cmd(json.dumps(val) if isinstance(val, dict) else str(val))

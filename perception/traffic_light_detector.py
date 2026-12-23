@@ -109,13 +109,17 @@ def classify_intersection_turn(
         best_idx = min(range(len(pts)), key=lambda i: math.hypot(pts[i][0] - stop_x, pts[i][1] - stop_y))
 
     p_stop = pts[best_idx]
+    p_entry = _walk_along_path(pts, best_idx, 0.50, -1, looping=looping)
     p_exit = _walk_along_path(pts, best_idx, max(0.45, float(exit_lookahead_m)), +1, looping=looping)
     dx_out = p_exit[0] - p_stop[0]
     dy_out = p_exit[1] - p_stop[1]
     if math.hypot(dx_out, dy_out) < 0.15:
         return "STRAIGHT", 0.0
 
-    theta_in = float(approach_yaw)
+    # Use actual route tangent before stop line as theta_in (approach_yaw is only for corridor/direction selection)
+    dx_in = p_stop[0] - p_entry[0]
+    dy_in = p_stop[1] - p_entry[1]
+    theta_in = math.atan2(dy_in, dx_in) if math.hypot(dx_in, dy_in) >= 0.12 else float(approach_yaw)
     theta_out = math.atan2(dy_out, dx_out)
     delta_deg = math.degrees(wrap_pi(theta_out - theta_in))
 
@@ -343,11 +347,13 @@ def _score_zone_lamp(
     color: str,
     ox: int,
     oy: int,
+    pole_x1: int = 0,
+    pole_w: int = 1,
     min_area: int = 12,
-) -> tuple[float, int, tuple[int, int, int, int] | None, int, int]:
+) -> tuple[float, int, tuple[int, int, int, int] | None, int, int, bool]:
     """Find best glowing RED (top zone) or GREEN (bottom zone) lamp inside a pole sub-zone."""
     if zone_bgr.size == 0 or zone_bgr.shape[0] < 4 or zone_bgr.shape[1] < 4:
-        return 0.0, 0, None, 0, 0
+        return 0.0, 0, None, 0, 0, False
 
     hsv = cv2.cvtColor(zone_bgr, cv2.COLOR_BGR2HSV)
     v_chan = hsv[:, :, 2]
@@ -392,7 +398,7 @@ def _score_zone_lamp(
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k)
 
     n_l, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
-    best = (0.0, 0, None, 0, 0)
+    best = (0.0, 0, None, 0, 0, False)
     for i in range(1, n_l):
         area = int(stats[i, cv2.CC_STAT_AREA])
         if area < min_area:
@@ -421,9 +427,14 @@ def _score_zone_lamp(
         shape_factor = (0.5 + 0.5 * fill) / (0.55 + 0.45 * aspect)
         bright_mass = (v220_cnt * (1.2 + 2.5 * core_ratio)) + (v200_cnt * 0.45) + (area * 0.10)
         peak_factor = (p95_v / 255.0) ** 2
-        score = bright_mass * peak_factor * shape_factor
+        # Suppress side-face lamps clinging to the leftmost/rightmost edges of a 4-sided pole
+        cx_full = ox + bx + 0.5 * bw
+        rel_x = (cx_full - pole_x1) / float(max(1, pole_w))
+        is_center = (0.22 <= rel_x <= 0.78)
+        edge_factor = 1.0 if is_center else (0.20 if (bh / float(max(1, bw))) >= 1.35 else 0.25)
+        score = bright_mass * peak_factor * shape_factor * edge_factor
         if score > best[0]:
-            best = (score, area, (ox + bx, oy + by, bw, bh), v220_cnt, max_v)
+            best = (score, area, (ox + bx, oy + by, bw, bh), v220_cnt, max_v, is_center)
     return best
 
 
@@ -501,7 +512,9 @@ def _classify_pole_by_position(
 
         if label is None:
             continue
-        score = float(area) * max(1.0, p95_v - box_median_v)
+        rel_x = (ix1 + float(centroids[i][0]) - x1) / float(max(1, pw))
+        edge_f = 1.0 if (0.22 <= rel_x <= 0.78) else 0.25
+        score = float(area) * max(1.0, p95_v - box_median_v) * edge_f
         v200_cnt = int((cv_vals >= 200).sum())
         if best is None or score > best[0]:
             best = (score, label, area, [ix1 + bx, y1 + by, bw, bh], v200_cnt, max_v)
@@ -534,10 +547,16 @@ def classify_pole_lamp(
     top_zone = bgr[y1:top_y2, x1:x2]
     bot_zone = bgr[bot_y1:y2, x1:x2]
 
-    r_score, r_area, r_bbox, r_core, r_maxv = _score_zone_lamp(top_zone, "RED", x1, y1, min_area=min_area)
-    g_score, g_area, g_bbox, g_core, g_maxv = _score_zone_lamp(bot_zone, "GREEN", x1, bot_y1, min_area=min_area)
+    pw = max(1, x2 - x1)
+    r_score, r_area, r_bbox, r_core, r_maxv, r_center = _score_zone_lamp(top_zone, "RED", x1, y1, pole_x1=x1, pole_w=pw, min_area=min_area)
+    g_score, g_area, g_bbox, g_core, g_maxv, g_center = _score_zone_lamp(bot_zone, "GREEN", x1, bot_y1, pole_x1=x1, pole_w=pw, min_area=min_area)
 
     if r_score > 0.0 or g_score > 0.0:
+        # Fail-Safe: centered front-face RED strictly overrides side-edge GREEN on a 4-sided pole
+        if r_score > 0.0 and r_center and (not g_center):
+            return {"state": "RED", "area": r_area, "bbox": list(r_bbox) if r_bbox else None, "bright_core": r_core, "max_v": r_maxv, "score": round(r_score, 2), "source": "color"}
+        if g_score > 0.0 and g_center and (not r_center):
+            return {"state": "GREEN", "area": g_area, "bbox": list(g_bbox) if g_bbox else None, "bright_core": g_core, "max_v": g_maxv, "score": round(g_score, 2), "source": "color"}
         if g_score >= r_score:
             return {"state": "GREEN", "area": g_area, "bbox": list(g_bbox) if g_bbox else None, "bright_core": g_core, "max_v": g_maxv, "score": round(g_score, 2), "source": "color"}
         return {"state": "RED", "area": r_area, "bbox": list(r_bbox) if r_bbox else None, "bright_core": r_core, "max_v": r_maxv, "score": round(r_score, 2), "source": "color"}

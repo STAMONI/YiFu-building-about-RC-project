@@ -68,7 +68,7 @@ def main() -> None:
             self.declare_parameter("sensor_mode", int(os.environ.get("CSI_SENSOR_MODE", str(cam["sensor_mode"]))))
             self.declare_parameter("width", int(os.environ.get("CSI_WIDTH", str(cam["width"]))))
             self.declare_parameter("height", int(os.environ.get("CSI_HEIGHT", str(cam["height"]))))
-            self.declare_parameter("fps", int(os.environ.get("CSI_FPS", str(cam["fps"]))))
+            self.declare_parameter("fps", int(os.environ.get("CSI_FPS", "12")))
             self.declare_parameter("flip_method", int(os.environ.get("CSI_FLIP_METHOD", str(cam["flip_method"]))))
             self.declare_parameter("raw_topic", os.environ.get("CSI_TOPIC", TOPIC_CSI_IMAGE_RAW))
             self.declare_parameter("debug_topic", os.environ.get("LANE_DEBUG_TOPIC", TOPIC_LANE_DEBUG_IMAGE))
@@ -86,7 +86,8 @@ def main() -> None:
             self.state_topic = str(self.get_parameter("state_topic").value)
             self.enable_control = False  # Hard-locked off
 
-            self.detector = CurveLaneDetector(cfg)
+            self.enable_lane_fit = os.environ.get("CSI_ENABLE_LANE_FIT", "0").strip().lower() in ("1", "true", "yes")
+            self.detector = CurveLaneDetector(cfg) if self.enable_lane_fit else None
             self.pub_raw = self.create_publisher(Image, self.raw_topic, 5)
             self.pub_debug = self.create_publisher(Image, self.debug_topic, 5)
             self.pub_state = self.create_publisher(String, self.state_topic, 10)
@@ -159,12 +160,12 @@ def main() -> None:
                 stamp = self.get_clock().now().to_msg()
                 self.pub_raw.publish(self._make_img_msg(frame, stamp, "csi_camera_optical_frame"))
 
-                debug_vis, state = self.detector.process(frame, fps=current_fps)
-                self.pub_debug.publish(self._make_img_msg(debug_vis, stamp, "csi_camera_optical_frame"))
-
-                st_msg = String()
-                st_msg.data = json.dumps(state, ensure_ascii=False)
-                self.pub_state.publish(st_msg)
+                if self.enable_lane_fit and self.detector is not None:
+                    debug_vis, state = self.detector.process(frame, fps=current_fps)
+                    self.pub_debug.publish(self._make_img_msg(debug_vis, stamp, "csi_camera_optical_frame"))
+                    st_msg = String()
+                    st_msg.data = json.dumps(state, ensure_ascii=False)
+                    self.pub_state.publish(st_msg)
 
                 frame_count += 1
                 now = time.monotonic()

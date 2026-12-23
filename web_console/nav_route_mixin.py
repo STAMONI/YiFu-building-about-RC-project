@@ -24,6 +24,7 @@ import time
 import cv2
 import numpy as np
 
+from voice_announcer import VoiceAnnouncer
 from steering_calibration import CENTER_CMD, LEFT_LIMIT_CMD, RIGHT_LIMIT_CMD, calibrated_steer
 
 
@@ -255,11 +256,11 @@ class NavRouteMixin:
             "tl_enabled": True,
             "tl_stop_on_yellow": False,
             "tl_draw_overlay": True,
-            "tl_trigger_dist_m": 1.30,
+            "tl_trigger_dist_m": 1.20,
             "tl_stop_dist_m": 0.25,
             "tl_lane_half_width_m": 0.45,
             "tl_yaw_tol_deg": 35.0,
-            "tl_turn_deg": 35.0,
+            "tl_turn_deg": 45.0,
             "tl_roi_top": 0.05,
             "tl_roi_bottom": 0.58,
             "tl_min_area": 25,
@@ -351,6 +352,15 @@ class NavRouteMixin:
         self._tl_seq = 0
         self._tl_det: dict = {"state": "NONE", "raw_state": "NONE", "streak": 0, "area": 0, "bbox": None, "confidence": 0.0, "ts": 0.0}
         self._load_traffic_lights()
+        self._tl_right_announced_ids: set[str] = set()
+        self._low_batt_since: float = 0.0
+        _log_fn = (lambda m: self.get_logger().info(m)) if hasattr(self, "get_logger") else None
+        self.announcer = VoiceAnnouncer(
+            voxguard_dir / "assets" / "audio",
+            preferred_alsa=str(getattr(self, "alsa_playback_dev", "") or ""),
+            log_fn=_log_fn,
+            detect_hardware=hasattr(self, "get_logger"),
+        )
 
     def _reset_nav_pid(self):
         self._nav_int = self._nav_prev_alpha = self._nav_prev_ts = self._nav_d_filt = 0.0
@@ -361,6 +371,7 @@ class NavRouteMixin:
         self._obs_pause_since = 0.0
         self._tl_cleared_ids = set()
         self._tl_wait_logged_id = None
+        self._tl_right_announced_ids = set()
 
 
     def _current_tl_map_id(self) -> str:
@@ -554,6 +565,8 @@ class NavRouteMixin:
         self.nav_state["state"] = state
         if state not in ("IDLE", "ARRIVED"):
             self._record_stop_event_locked(state, reason, detail=detail)
+        elif state == "ARRIVED" and hasattr(self, "announcer"):
+            self.announcer.announce("nav_arrived")
 
     def cancel_nav(self, reason="用户取消导航"):
         with self.lock:
@@ -622,7 +635,12 @@ class NavRouteMixin:
             nav = {k: v for k, v in self.nav_state.items() if k not in ("path", "cfg")}
             route = {k: v for k, v in self.route_state.items() if k not in ("points", "saved_at")}
             route["count"] = len(self.route_state["points"])
-            return {**nav, "route": route, "tl_seq": self._tl_seq, "tl_count": len(self._tl_items), "relocalizing": self.relocalizing,
+            vsnap = self.announcer.get_snapshot() if hasattr(self, "announcer") else {}
+            return {**nav, "route": route, "tl_seq": self._tl_seq, "tl_count": len(self._tl_items),
+                    "last_voice_text": vsnap.get("last_voice_text", ""),
+                    "last_voice_ts": vsnap.get("last_voice_ts", 0.0),
+                    "voice_device": vsnap.get("voice_device", "none"),
+                    "relocalizing": self.relocalizing,
                     "relocalize_msg": self.relocalize_msg}
 
     def _plan_astar_path(self, sx, sy, gx, gy, use_keepout=True):
@@ -705,6 +723,8 @@ class NavRouteMixin:
         self.route_state.update(looping=loop_start is not None and not preview, lap=int(loop_start is not None and not preview))
         if not preview:
             self.uart_mon.periodic_stop()
+            if hasattr(self, "announcer"):
+                self.announcer.announce("nav_start")
         self.nav_state.update(
             active=not preview, state="PREVIEW" if preview else "NAVIGATING",
             msg=msg or ("路径预览（零速）" if preview else "正在导航"),
@@ -1002,6 +1022,18 @@ class NavRouteMixin:
             return
         nav = self.nav_state
         cfg, path, goal = nav["cfg"], nav["path"], nav["goal"]
+        try:
+            c6 = (self.uart_mon.get_snapshot().get("c63a") or {})
+            vv = float(c6.get("voltage_v") or 0.0)
+            if 5.0 < vv < 11.4:
+                if not getattr(self, "_low_batt_since", 0.0):
+                    self._low_batt_since = now
+                elif (now - self._low_batt_since) >= 3.0 and hasattr(self, "announcer"):
+                    self.announcer.announce("low_battery")
+            else:
+                self._low_batt_since = 0.0
+        except Exception:
+            pass
         looping = self.route_state["looping"]
         x, y, yaw = (self.pose[k] for k in ("x", "y", "yaw"))
         distance = math.dist((x, y), goal) if goal else 0.0
@@ -1076,6 +1108,8 @@ class NavRouteMixin:
                 if obs_auto_resume:
                     if not self._obs_pause_since:
                         self._obs_pause_since = now
+                        if hasattr(self, "announcer"):
+                            self.announcer.announce("obs_pause")
                         self._record_stop_event_locked(
                             "OBSTACLE_PAUSE",
                             f"前向避障暂停: {f_txt}<={stop_dist_m:.2f}m 点={hit_count} 帧={self._obs_hit_frames} 最近={pt_txt}",
@@ -1132,12 +1166,16 @@ class NavRouteMixin:
             along_m=None,
         )
         # Re-arm cleared traffic lights once robot has moved >1.5m away (supports looping routes)
-        if self._tl_cleared_ids and self._tl_items:
+        if (self._tl_cleared_ids or getattr(self, "_tl_right_announced_ids", None)) and self._tl_items:
             by_id = {str(it.get("id")): it for it in self._tl_items}
             for cid in list(self._tl_cleared_ids):
                 it = by_id.get(cid)
                 if it is None or math.hypot(x - float(it["x"]), y - float(it["y"])) > 1.50:
                     self._tl_cleared_ids.discard(cid)
+            for rid in list(getattr(self, "_tl_right_announced_ids", set())):
+                it = by_id.get(rid)
+                if it is None or math.hypot(x - float(it["x"]), y - float(it["y"])) > 1.50:
+                    self._tl_right_announced_ids.discard(rid)
 
         if tl_enabled and self._tl_items:
             match = evaluate_traffic_light_corridor(
@@ -1166,6 +1204,10 @@ class NavRouteMixin:
                 if intent == "RIGHT_TURN":
                     # Right turn is exempt from traffic light!
                     tl_st["action"] = "RIGHT_EXEMPT"
+                    if tl_id not in getattr(self, "_tl_right_announced_ids", set()):
+                        self._tl_right_announced_ids.add(tl_id)
+                        if hasattr(self, "announcer"):
+                            self.announcer.announce("tl_right_exempt")
                     if nav["state"] == "TRAFFIC_LIGHT_WAIT":
                         nav["state"] = "NAVIGATING"
                         self._tl_wait_logged_id = None
@@ -1186,6 +1228,8 @@ class NavRouteMixin:
                         tl_st["action"] = "GREEN_GO"
                         if was_waiting:
                             nav["state"] = "NAVIGATING"
+                            if hasattr(self, "announcer"):
+                                self.announcer.announce("tl_green_go")
                             # Reset PID derivative/integral clock after long red-light stop
                             self._nav_prev_ts = 0.0
                             self._nav_int = 0.0
@@ -1198,6 +1242,8 @@ class NavRouteMixin:
                             tl_st["action"] = "RED_WAIT"
                             if self._tl_wait_logged_id != tl_id:
                                 self._tl_wait_logged_id = tl_id
+                                if hasattr(self, "announcer"):
+                                    self.announcer.announce("tl_red_wait")
                                 self._record_stop_event_locked(
                                     "TRAFFIC_LIGHT_WAIT",
                                     f"红绿灯停车({tl_name}·{intent_cn}): {det_light} 距停止线 {along_before:.2f}m",
