@@ -132,6 +132,64 @@ def _simplify_path(blocked, grid_path, resolution):
     return smoothed
 
 
+
+
+def _smooth_and_resample_path(points, spacing_m: float = 0.05, closed: bool = False):
+    """Shape-preserving light smoothing (clamped displacement <=2.5cm) + equal-arc-length resampling."""
+    if not points or len(points) < 2:
+        return [list(pt) for pt in (points or [])]
+    pts = [(float(pt[0]), float(pt[1])) for pt in points]
+    dedup = [pts[0]]
+    for pt in pts[1:]:
+        if math.hypot(pt[0] - dedup[-1][0], pt[1] - dedup[-1][1]) > 1e-4:
+            dedup.append(pt)
+    if len(dedup) < 2:
+        return [[round(dedup[0][0], 4), round(dedup[0][1], 4)]]
+
+    orig = list(dedup)
+    cur = list(dedup)
+    n = len(cur)
+    if n >= 3:
+        for _ in range(2):
+            nxt = list(cur)
+            for i in range(n):
+                if not closed and (i == 0 or i == n - 1):
+                    continue
+                a = cur[(i - 1) % n]
+                b = cur[i]
+                c = cur[(i + 1) % n]
+                sx = 0.25 * a[0] + 0.50 * b[0] + 0.25 * c[0]
+                sy = 0.25 * a[1] + 0.50 * b[1] + 0.25 * c[1]
+                dx, dy = sx - orig[i][0], sy - orig[i][1]
+                d = math.hypot(dx, dy)
+                if d > 0.025:
+                    scale = 0.025 / d
+                    sx, sy = orig[i][0] + dx * scale, orig[i][1] + dy * scale
+                nxt[i] = (sx, sy)
+            cur = nxt
+
+    segs = list(cur)
+    if closed and math.hypot(segs[-1][0] - segs[0][0], segs[-1][1] - segs[0][1]) > 1e-3:
+        segs.append(segs[0])
+    out = [[round(segs[0][0], 4), round(segs[0][1], 4)]]
+    carry = 0.0
+    for a, b in zip(segs, segs[1:]):
+        seg_len = math.hypot(b[0] - a[0], b[1] - a[1])
+        if seg_len < 1e-5:
+            continue
+        dist = spacing_m - carry
+        while dist <= seg_len + 1e-9:
+            t = dist / seg_len
+            out.append([round(a[0] + t * (b[0] - a[0]), 4), round(a[1] + t * (b[1] - a[1]), 4)])
+            dist += spacing_m
+        carry = seg_len - (dist - spacing_m)
+    if not closed and math.hypot(out[-1][0] - segs[-1][0], out[-1][1] - segs[-1][1]) > 0.01:
+        out.append([round(segs[-1][0], 4), round(segs[-1][1], 4)])
+    elif closed and len(out) > 2 and math.hypot(out[-1][0] - out[0][0], out[-1][1] - out[0][1]) < spacing_m * 0.5:
+        out.pop()
+    return out
+
+
 class NavRouteMixin:
     _NAV_FLOAT_BOUNDS = {
         "kp": (0.2, 3.0),
@@ -305,13 +363,23 @@ class NavRouteMixin:
         self._tl_wait_logged_id = None
 
 
+    def _current_tl_map_id(self) -> str:
+        raw_id = str(getattr(self, "active_map", "") or "").strip()
+        if not raw_id and hasattr(self, "_detect_active_map"):
+            try:
+                raw_id = str(self._detect_active_map() or "").strip()
+            except Exception:
+                raw_id = ""
+        if not raw_id:
+            raw_id = str(getattr(self, "_active_map_id", "") or "default").strip()
+        return re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_id).strip("._") or "default"
+
     def _tl_storage_path(self) -> Path:
-        raw_id = str(getattr(self, "_active_map_id", "") or "default").strip()
-        safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_id).strip("._") or "default"
-        return self._tl_dir / f"{safe_id}.json"
+        return self._tl_dir / f"{self._current_tl_map_id()}.json"
 
     def _load_traffic_lights(self) -> None:
         self._tl_dir.mkdir(parents=True, exist_ok=True)
+        self._tl_loaded_map_id = self._current_tl_map_id()
         path = self._tl_storage_path()
         if not path.is_file():
             fallback = self._tl_dir / "default.json"
@@ -339,10 +407,29 @@ class NavRouteMixin:
         os.replace(tmp, path)
         return path
 
+    def _reset_tl_wait_if_needed_locked(self, removed_id: str | None = None) -> None:
+        if removed_id is not None:
+            self._tl_cleared_ids.discard(removed_id)
+        else:
+            self._tl_cleared_ids.clear()
+        if removed_id is None or self._tl_wait_logged_id == removed_id:
+            self._tl_wait_logged_id = None
+            if self.nav_state.get("state") == "TRAFFIC_LIGHT_WAIT":
+                self.nav_state["state"] = "NAVIGATING" if self.nav_state.get("active") else "IDLE"
+                self.nav_state["msg"] = "红绿灯标注已移除，恢复状态"
+            st = self.nav_state.setdefault("tl_state", {})
+            st["action"] = "IDLE"
+            st["tl_name"] = ""
+            st["along_m"] = None
+
     def get_traffic_lights(self) -> dict:
+        map_id = self._current_tl_map_id()
         with self.lock:
+            if getattr(self, "_tl_loaded_map_id", None) != map_id:
+                self._load_traffic_lights()
             return {
                 "ok": True,
+                "map_id": map_id,
                 "seq": self._tl_seq,
                 "items": deepcopy(self._tl_items),
                 "det": deepcopy(self._tl_det),
@@ -387,20 +474,50 @@ class NavRouteMixin:
         with self.lock:
             before = len(self._tl_items)
             self._tl_items = [it for it in self._tl_items if str(it.get("id")) != tl_id]
-            self._tl_cleared_ids.discard(tl_id)
+            self._reset_tl_wait_if_needed_locked(tl_id)
+            saved_path = self._save_traffic_lights_locked()
             if len(self._tl_items) != before:
                 self._tl_seq += 1
-                self._save_traffic_lights_locked()
-            return {"ok": True, "items": deepcopy(self._tl_items), "seq": self._tl_seq}
+            return {
+                "ok": True,
+                "deleted_id": tl_id,
+                "map_id": self._current_tl_map_id(),
+                "path": str(saved_path),
+                "items": deepcopy(self._tl_items),
+                "seq": self._tl_seq,
+            }
+
+    def undo_traffic_light(self) -> dict:
+        with self.lock:
+            if not self._tl_items:
+                return {"ok": True, "deleted_id": None, "map_id": self._current_tl_map_id(), "items": [], "seq": self._tl_seq}
+            removed = self._tl_items.pop()
+            rem_id = str(removed.get("id", ""))
+            self._reset_tl_wait_if_needed_locked(rem_id)
+            self._tl_seq += 1
+            saved_path = self._save_traffic_lights_locked()
+            return {
+                "ok": True,
+                "deleted_id": rem_id,
+                "map_id": self._current_tl_map_id(),
+                "path": str(saved_path),
+                "items": deepcopy(self._tl_items),
+                "seq": self._tl_seq,
+            }
 
     def clear_traffic_lights(self) -> dict:
         with self.lock:
             self._tl_items = []
-            self._tl_cleared_ids.clear()
-            self._tl_wait_logged_id = None
+            self._reset_tl_wait_if_needed_locked(None)
             self._tl_seq += 1
-            self._save_traffic_lights_locked()
-            return {"ok": True, "items": [], "seq": self._tl_seq}
+            saved_path = self._save_traffic_lights_locked()
+            return {
+                "ok": True,
+                "map_id": self._current_tl_map_id(),
+                "path": str(saved_path),
+                "items": [],
+                "seq": self._tl_seq,
+            }
 
     def update_traffic_light_detection(self, det: dict) -> None:
         if not isinstance(det, dict):
@@ -572,7 +689,17 @@ class NavRouteMixin:
                 return {"ok": False, "error": "实车循迹需要有效禁行区和近期雷达数据"}
         self._reset_nav_pid()
         self._nav_wp_idx = 0
-        self._loop_start_idx = loop_start or 0
+        if loop_start is not None and 0 < loop_start < len(path):
+            app_res = _smooth_and_resample_path(path[:loop_start], spacing_m=0.05, closed=False)
+            loop_res = _smooth_and_resample_path(path[loop_start:], spacing_m=0.05, closed=True)
+            path = app_res + loop_res
+            self._loop_start_idx = len(app_res)
+        elif loop_start is not None:
+            path = _smooth_and_resample_path(path, spacing_m=0.05, closed=True)
+            self._loop_start_idx = 0
+        else:
+            path = _smooth_and_resample_path(path, spacing_m=0.05, closed=False)
+            self._loop_start_idx = 0
         self._loop_crossing = False
         self._nav_generation += 1
         self.route_state.update(looping=loop_start is not None and not preview, lap=int(loop_start is not None and not preview))
@@ -758,62 +885,105 @@ class NavRouteMixin:
         finally:
             self._nav_plan_lock.release()
 
-    def _advance_waypoint_locked(self, path, x, y, looping):
+    def _project_and_lookahead_locked(self, path, x, y, yaw, looping):
+        """Project (x, y) onto nearest path segment, advance index/lap, and interpolate continuous lookahead."""
         n = len(path)
-        if n < 2:
-            return
-        cur = self._nav_wp_idx
-        if looping:
-            loop_len = max(1, n - self._loop_start_idx)
-            win = min(24, loop_len)
-            best_i = cur
-            best_d = math.dist((x, y), path[cur])
-            wrapped_best = False
-            for off in range(1, win + 1):
-                if cur + off < n:
-                    cand = cur + off
-                    did_wrap = False
-                else:
-                    cand = self._loop_start_idx + ((cur + off - self._loop_start_idx) % loop_len)
-                    did_wrap = True
-                d = math.dist((x, y), path[cand])
-                if d <= best_d + 0.02:
-                    best_d = d
-                    best_i = cand
-                    wrapped_best = did_wrap
-            if wrapped_best and best_i < cur:
-                self.route_state["lap"] += 1
-            self._nav_wp_idx = best_i
-        else:
-            end_i = min(n - 1, cur + 24)
-            best_i = cur
-            best_d = math.dist((x, y), path[cur])
-            for cand in range(cur + 1, end_i + 1):
-                d = math.dist((x, y), path[cand])
-                if d <= best_d + 0.02:
-                    best_d = d
-                    best_i = cand
-            while best_i < n - 1 and math.dist((x, y), path[best_i]) <= 0.20:
-                best_i += 1
-            self._nav_wp_idx = best_i
+        if n == 0:
+            return [x, y], 0.0, yaw
+        if n == 1:
+            return list(path[0]), math.dist((x, y), path[0]), yaw
 
-    def _lookahead_locked(self, path, x, y, yaw, looping):
-        index = self._nav_wp_idx
-        first = path[index]
-        initial_angle = abs(_angle(math.atan2(first[1] - y, first[0] - x) - yaw))
-        nominal = self.nav_state["cfg"]["lookahead_m"]
-        remaining = max(0.28, nominal - 0.20 * min(1.0, initial_angle / math.radians(40.0)))
-        target = x, y
-        indices = chain(range(index, len(path)), range(self._loop_start_idx, index + 1) if looping else ())
-        for i in indices:
-            point = path[i]
-            segment = math.dist(target, point)
-            if segment >= remaining:
-                fraction = remaining / segment
-                return [a + (b - a) * fraction for a, b in zip(target, point)]
-            remaining -= segment
-            target = point
-        return list(target)
+        cur = max(0, min(n - 1, self._nav_wp_idx))
+        loop_start = max(0, min(n - 1, getattr(self, "_loop_start_idx", 0)))
+        loop_len = max(1, n - loop_start)
+
+        cand_segs = []
+        if looping:
+            win = min(65, loop_len)
+            for off in range(-4, win + 1):
+                if cur + off < loop_start:
+                    if cur < loop_start and cur + off >= 0:
+                        i = cur + off
+                        nxt = i + 1
+                        did_wrap = False
+                    else:
+                        continue
+                elif cur + off < n:
+                    i = cur + off
+                    nxt = (i + 1) if (i + 1 < n) else loop_start
+                    did_wrap = (i + 1 >= n)
+                else:
+                    i = loop_start + ((cur + off - loop_start) % loop_len)
+                    nxt = (i + 1) if (i + 1 < n) else loop_start
+                    did_wrap = True
+                cand_segs.append((i, nxt, did_wrap))
+        else:
+            s_i = max(0, cur - 4)
+            e_i = min(n - 2, cur + 65)
+            for i in range(s_i, e_i + 1):
+                cand_segs.append((i, i + 1, False))
+
+        best_d = 1e9
+        best_i = cur
+        best_proj = (float(path[cur][0]), float(path[cur][1]))
+        best_yaw = yaw
+        wrapped_best = False
+
+        for i, nxt, did_wrap in cand_segs:
+            ax, ay = float(path[i][0]), float(path[i][1])
+            bx, by = float(path[nxt][0]), float(path[nxt][1])
+            dx, dy = bx - ax, by - ay
+            seg_sq = dx * dx + dy * dy
+            if seg_sq > 1e-9:
+                t = _clamp(((x - ax) * dx + (y - ay) * dy) / seg_sq, 0.0, 1.0)
+                px, py = ax + t * dx, ay + t * dy
+                syaw = math.atan2(dy, dx)
+            else:
+                px, py = ax, ay
+                syaw = yaw
+            d = math.hypot(x - px, y - py)
+            if d < best_d - 1e-4:
+                best_d = d
+                best_i = i
+                best_proj = (px, py)
+                best_yaw = syaw
+                wrapped_best = did_wrap
+
+        if looping and wrapped_best and best_i < cur and cur >= loop_start:
+            self.route_state["lap"] += 1
+        self._nav_wp_idx = best_i
+
+        nominal = float(self.nav_state["cfg"]["lookahead_m"])
+        hdg_err = abs(_angle(best_yaw - yaw))
+        remaining = max(0.30, nominal - 0.14 * min(1.0, hdg_err / 1.2))
+
+        px, py = best_proj
+        idx = best_i
+        nxt = (idx + 1) if (idx + 1 < n) else (loop_start if looping else n - 1)
+        seg_rem = math.hypot(float(path[nxt][0]) - px, float(path[nxt][1]) - py)
+        if seg_rem >= remaining and seg_rem > 1e-6:
+            ratio = remaining / seg_rem
+            tx = px + ratio * (float(path[nxt][0]) - px)
+            ty = py + ratio * (float(path[nxt][1]) - py)
+            return [tx, ty], best_d, best_yaw
+
+        remaining -= seg_rem
+        idx = nxt
+        steps = 0
+        while remaining > 1e-4 and steps < n + 2:
+            nxt = (idx + 1) if (idx + 1 < n) else (loop_start if looping else -1)
+            if nxt < 0:
+                return [float(path[-1][0]), float(path[-1][1])], best_d, best_yaw
+            ax, ay = float(path[idx][0]), float(path[idx][1])
+            bx, by = float(path[nxt][0]), float(path[nxt][1])
+            seg_len = math.hypot(bx - ax, by - ay)
+            if seg_len >= remaining and seg_len > 1e-6:
+                ratio = remaining / seg_len
+                return [ax + ratio * (bx - ax), ay + ratio * (by - ay)], best_d, best_yaw
+            remaining -= seg_len
+            idx = nxt
+            steps += 1
+        return [float(path[idx][0]), float(path[idx][1])], best_d, best_yaw
 
     def _nav_control_tick(self):
         with self.lock:
@@ -920,7 +1090,13 @@ class NavRouteMixin:
                         )
                         return
                     c_cmd = int(cfg.get("steer_center_cmd", CENTER_CMD))
-                    self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
+                    ures = self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
+                    if ures.get("ok"):
+                        self._drive_active = False
+                        self._last_drive_mono = now
+                    else:
+                        self._finish_nav_locked("UART_ERROR", "避障暂停串口发送失败，已停止导航")
+                        return
                     nav.update(
                         state="OBSTACLE_PAUSE",
                         vx=0,
@@ -993,18 +1169,30 @@ class NavRouteMixin:
                     if nav["state"] == "TRAFFIC_LIGHT_WAIT":
                         nav["state"] = "NAVIGATING"
                         self._tl_wait_logged_id = None
+                        self._nav_prev_ts = 0.0
+                        if hasattr(self, "get_logger"):
+                            self.get_logger().info(f"[TL] 右转豁免恢复通行: {tl_name} (delta={delta_deg:.1f}°)")
                 elif tl_id in self._tl_cleared_ids:
                     tl_st["action"] = "CLEARED"
                 else:
                     # Yellow light never triggers slow/stop (only RED stops, GREEN goes)
                     is_red = det_fresh and (det_light == "RED")
                     is_green = det_fresh and (det_light == "GREEN")
+                    det_src = str(det_snap.get("source", "color"))
                     if is_green:
+                        was_waiting = (nav["state"] == "TRAFFIC_LIGHT_WAIT")
                         self._tl_cleared_ids.add(tl_id)
                         self._tl_wait_logged_id = None
                         tl_st["action"] = "GREEN_GO"
-                        if nav["state"] == "TRAFFIC_LIGHT_WAIT":
+                        if was_waiting:
                             nav["state"] = "NAVIGATING"
+                            # Reset PID derivative/integral clock after long red-light stop
+                            self._nav_prev_ts = 0.0
+                            self._nav_int = 0.0
+                            if hasattr(self, "get_logger"):
+                                self.get_logger().info(
+                                    f"[TL] 绿灯放行恢复起步: {tl_name}({intent_cn}) source={det_src} along={along_before:.2f}m"
+                                )
                     elif is_red:
                         if along_before <= tl_stop_d or nav["state"] == "TRAFFIC_LIGHT_WAIT":
                             tl_st["action"] = "RED_WAIT"
@@ -1013,10 +1201,21 @@ class NavRouteMixin:
                                 self._record_stop_event_locked(
                                     "TRAFFIC_LIGHT_WAIT",
                                     f"红绿灯停车({tl_name}·{intent_cn}): {det_light} 距停止线 {along_before:.2f}m",
-                                    detail={"tl_id": tl_id, "tl_name": tl_name, "intent": intent, "light": det_light, "along_m": round(along_before, 2)},
+                                    detail={"tl_id": tl_id, "tl_name": tl_name, "intent": intent, "light": det_light, "along_m": round(along_before, 2), "source": det_src},
                                 )
+                                if hasattr(self, "get_logger"):
+                                    self.get_logger().info(
+                                        f"[TL] 进入红灯等待: {tl_name}({intent_cn}) source={det_src} along={along_before:.2f}m"
+                                    )
                             c_cmd = int(cfg.get("steer_center_cmd", CENTER_CMD))
-                            self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
+                            ures = self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
+                            if ures.get("ok"):
+                                # Intentionally stopped at zero speed: clear _drive_active so deadman watchdog won't cancel nav!
+                                self._drive_active = False
+                                self._last_drive_mono = now
+                            else:
+                                self._finish_nav_locked("UART_ERROR", "红灯等待串口发送失败，已停止导航")
+                                return
                             nav.update(
                                 state="TRAFFIC_LIGHT_WAIT",
                                 vx=0,
@@ -1031,7 +1230,13 @@ class NavRouteMixin:
                         if nav["state"] == "TRAFFIC_LIGHT_WAIT":
                             tl_st["action"] = "RED_WAIT"
                             c_cmd = int(cfg.get("steer_center_cmd", CENTER_CMD))
-                            self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
+                            ures = self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
+                            if ures.get("ok"):
+                                self._drive_active = False
+                                self._last_drive_mono = now
+                            else:
+                                self._finish_nav_locked("UART_ERROR", "红灯等待串口发送失败，已停止导航")
+                                return
                             nav.update(
                                 state="TRAFFIC_LIGHT_WAIT",
                                 vx=0,
@@ -1045,9 +1250,9 @@ class NavRouteMixin:
                     nav["state"] = "NAVIGATING"
                     self._tl_wait_logged_id = None
 
-        self._advance_waypoint_locked(path, x, y, looping)
-        target = self._lookahead_locked(path, x, y, yaw, looping)
+        target, cte_m, path_yaw = self._project_and_lookahead_locked(path, x, y, yaw, looping)
         alpha = _angle(math.atan2(target[1] - y, target[0] - x) - yaw)
+        hdg_err_deg = abs(math.degrees(_angle(path_yaw - yaw)))
         degrees = abs(math.degrees(alpha))
         nav.update(alpha_deg=round(math.degrees(alpha), 1), lookahead=[round(v, 3) for v in target])
         if bool(cfg.get("behind_enabled", True)):
@@ -1085,10 +1290,17 @@ class NavRouteMixin:
         turn = _clamp(turn, -1.0, 1.0)
 
         full_scale = 1500 if turn >= 0 else 1425
-        raw_rel_steer = -round(turn * min(cfg["max_steer"], full_scale))
-        # Steering slew-rate limiter (max 380 units per 0.1s tick) for silky smooth cornering & stable AMCL
         prev_rel = getattr(self, "_nav_prev_steer", 0)
-        max_ds = 380
+        # Straight-line micro-error deadband (<2.5cm CTE and <2 deg heading error) suppresses S-curve hunting
+        if cte_m < 0.025 and hdg_err_deg < 2.0 and degrees < 3.0:
+            self._nav_int *= 0.80
+            raw_rel_steer = 0
+        else:
+            raw_rel_steer = -round(turn * min(cfg["max_steer"], full_scale))
+            if cte_m < 0.06 and degrees < 10.0:
+                raw_rel_steer = round(0.45 * prev_rel + 0.55 * raw_rel_steer)
+
+        max_ds = 180 if (degrees < 12.0 and hdg_err_deg < 12.0) else 380
         if raw_rel_steer - prev_rel > max_ds:
             relative_steer = prev_rel + max_ds
         elif raw_rel_steer - prev_rel < -max_ds:
@@ -1103,7 +1315,7 @@ class NavRouteMixin:
         upcoming_deg = degrees
         if len(path) >= 4:
             n_p = len(path)
-            ahead_i = (self._nav_wp_idx + 5) % n_p if looping else min(n_p - 1, self._nav_wp_idx + 5)
+            ahead_i = (self._nav_wp_idx + 16) % n_p if looping else min(n_p - 1, self._nav_wp_idx + 16)
             far_pt = path[ahead_i]
             if math.dist((x, y), far_pt) > 0.25:
                 far_a = abs(math.degrees(_angle(math.atan2(far_pt[1] - y, far_pt[0] - x) - yaw)))
@@ -1120,7 +1332,7 @@ class NavRouteMixin:
             return
         self._drive_active = True
         self._last_drive_mono = now
-        cte_cm = round(math.dist((x, y), path[self._nav_wp_idx]) * 100.0, 1) if path else 0.0
+        cte_cm = round(cte_m * 100.0, 1)
         if looping:
             nav["msg"] = f"循迹第{self.route_state['lap']}圈 ({self._nav_wp_idx+1}/{len(path)}) · 偏线 {cte_cm:.0f}cm · 航向 {math.degrees(alpha):+.0f}° · vx={vx}"
         else:

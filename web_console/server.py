@@ -2017,6 +2017,9 @@ class WebVizNode(NavRouteMixin, Node):
         try:
             # Immediately preload SLAM map & per-map CAD alignment into UI state
             self.active_map = clean
+            with self.lock:
+                self._load_traffic_lights()
+                self._tl_seq += 1
             self._preload_slam_map_to_ui(clean, mdir)
             cad_info = self._apply_map_cad_alignment(clean)
 
@@ -2577,6 +2580,8 @@ def make_handler(ros_node: WebVizNode):
                 self._send_json(ros_node.add_traffic_light(body))
             elif path == "/api/nav/traffic_lights/delete":
                 self._send_json(ros_node.delete_traffic_light(body))
+            elif path == "/api/nav/traffic_lights/undo":
+                self._send_json(ros_node.undo_traffic_light())
             elif path == "/api/nav/traffic_lights/clear":
                 self._send_json(ros_node.clear_traffic_lights())
             elif path == "/api/nav/relocalize":

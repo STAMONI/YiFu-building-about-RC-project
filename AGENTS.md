@@ -1,6 +1,6 @@
 # AGENTS.md — VoxGuard (Jetson Orin Nano Super) 交接与作业规范
 
-> 更新时间：2026-12-22 21:18（CST，Orin 实查）  
+> 更新时间：2026-12-23 13:40（CST，Orin 实查）  
 > 目标读者：接手现场联调、代码开发与验收的 AI 智能体（Codex / Antigravity 等）
 
 ---
@@ -85,13 +85,14 @@
 - **不可关闭安全硬底线**：前端一键急停（E-STOP）、串口通信看门狗与位姿超时硬保护均不可通过调参接口关闭（`hard_limits` 强制锁定）。
 
 
-### 5.4 CSI 两阶段红绿灯识别与巡航联动
+### 5.4 CSI 两阶段红绿灯识别与连续平滑寻迹
 - **核心模块**：
-  - `perception/traffic_light_detector.py`：Stage 1 `YOLOv8n TensorRT FP16`（COCO `cls=9` 竖直灯箱检测，`area >= 100 px`，多灯柱选最近主灯）+ Stage 2 分区判色（上 `0~40%` 判 `RED`、中 `40~60%` 跳过、下 `60~100%` 判 `GREEN`，近中距 Level 1 强色亮核优先，远距过曝白芯自动切换 Level 2 位置辅助 `TL:RED(POS)`/`TL:GREEN(POS)`，兼容三灯/双灯，含 3 帧消抖与 2 帧运动保持）；
-  - `eval/test_traffic_light.py`：12 项离线回归测试；
-  - `config/traffic_lights/<map_id>.json`：按地图 ID 独立保存的红绿灯停止线与入路口方向标注（`:18080` 「🚦 标注红绿灯」两点标注，`/api/nav/traffic_lights{,/add,/delete,/clear}`）。
+  - `perception/traffic_light_detector.py`：Stage 1 `YOLOv8n TensorRT FP16`（COCO `cls=9` 竖直灯箱检测，`area >= 100 px`、`y_center <= max(tl_roi_bottom, 0.80)`，多灯柱选最近主灯；YOLO 漏检近距双灯时自动启用 `detect_poles_fallback()` 黑箱+强色亮核兜底 `POLE(FB)`）+ Stage 2 分区判色（上 `0~40%` 判 `RED`、中 `40~60%` 跳过、下 `60~100%` 判 `GREEN`，近中距 Level 1 强色亮核优先，远距过曝白芯切换 Level 2 位置辅助 `TL:RED(POS)`/`TL:GREEN(POS)`，兼容三灯/双灯，含 3 帧消抖与 2 帧运动保持）；
+  - `web_console/nav_route_mixin.py`：巡航启动自动执行保形平滑 + `0.05 m` 等距重采样（`_smooth_and_resample_path`）、连续线段正交投影前瞻（`_project_and_lookahead_locked`）、直道微误差死区（`< 2.5 cm` 且 `< 2°`）与自适应舵角限幅（直道 `180/0.1s`、弯道 `380/0.1s`）；主动零速等待（`TRAFFIC_LIGHT_WAIT` / `OBSTACLE_PAUSE`）时清除 `_drive_active = False` 防止死人看门狗 300 ms 误杀导航；
+  - `eval/test_traffic_light.py`：15 项离线回归测试（覆盖两阶段判色、远距 `POS`、近距 `POLE(FB)`、看门狗防误杀+绿灯起步、直道平滑收敛 `flips=0`）；
+  - `config/traffic_lights/<map_id>.json`：绑定 `self.active_map` 按地图 ID 自动切换保存的红绿灯标注（`:18080` 「🚦 标注红绿灯 / ↩️ 撤销 / 🗑️ 清空红绿灯」及逐条删除，`/api/nav/traffic_lights{,/add,/delete,/undo,/clear}`）。
 - **本地模型与换机须知**：TensorRT 引擎 `~/VoxGuard/models/yolov8n_fp16.engine`（及 `models/*.{pt,onnx}`）已加入 `.gitignore` 不入库；若换机或重装 JetPack，需从只读底座 `/home/nvidia/jetson_robot_ws/vision_lane/models/yolov8n.pt` 复制至 `~/VoxGuard/models/` 后重新导出 FP16 `.engine`（缺失 `.engine` 时自动安全降级至 `yolov8n.pt` FP16）。
-- **红绿灯业务与安全规则**：仅 `RED` 触发停止线前 `TRAFFIC_LIGHT_WAIT` 等待变绿续跑（保持 `nav.active = true`）；**黄灯（`YELLOW`）全程忽略按正常通行处理**；巡航路线过路口**右转（`RIGHT_TURN`）自动豁免不看灯**，仅直行与左转看灯；安全优先级硬底线为 **`E-STOP > 串口看门狗 > 雷达避障 (OBSTACLE_STOP) > 红绿灯 (TRAFFIC_LIGHT_WAIT)`**。
+- **红绿灯业务与安全规则**：仅 `RED` 触发停止线前 `TRAFFIC_LIGHT_WAIT` 等待变绿续跑（保持 `nav.active = true`，绿灯放行后写入 `_tl_cleared_ids` 驶离 `> 1.5 m` 重布防）；**黄灯（`YELLOW`）全程忽略按正常通行处理**；巡航路线过路口**右转（`RIGHT_TURN`）自动豁免不看灯**，仅直行与左转看灯；安全优先级硬底线为 **`E-STOP > 串口看门狗 > 雷达避障 (OBSTACLE_STOP) > 红绿灯 (TRAFFIC_LIGHT_WAIT)`**。
 
 ---
 
@@ -102,7 +103,7 @@
 - 稳定定位脚本 `start_stable_localization.sh` 上线，根治 v5.0 无轮速 `AMBIGUOUS|S3` 死锁（8 项回归全过，单帧均值 `20.86 ms`，`/imu/data` 回升至 `50.16 Hz`）；
 - 排查并解决寻迹中途单飞点误停，上线 `:18080`「保护 & PID 调参」弹窗与 `config/nav_tuning.json` 原子持久化（7 项单测全过），完成实车寻迹首跑验证；
 - `:18080` / `:8080` / `:8081` 用户级 `systemd` 自启（`Linger=yes`）稳定运行；
-- CSI 两阶段 TensorRT FP16 红绿灯识别（含远距 Level 2 位置辅助）、`:18080` 地图路口标注与直/左看灯+右转豁免+黄灯放行巡航联动（12 项单测全过）。
+- CSI 两阶段 TensorRT FP16 红绿灯识别（含远距 Level 2 位置辅助）、`:18080` 地图路口标注与直/左看灯+右转豁免+黄灯放行巡航联动及连续平滑寻迹升级（15 项单测全过）。
 
 ### 待办（按优先级）
 1. **实车多圈精调与舵机核对（`FT-04` / `FT-05` 尾项）**：架空确认舵机零点与左右极限；在当前首跑基线上连跑 3 圈观察弯道 `CTE` 微调 PID；

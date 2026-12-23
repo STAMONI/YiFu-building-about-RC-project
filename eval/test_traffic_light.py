@@ -69,6 +69,9 @@ class _FakeUart:
         self.cmds.append(args)
         return {"ok": True}
 
+    def periodic_stop(self):
+        pass
+
     def get_snapshot(self):
         return {"open": True, "c63a": {"estop_latch": False, "batt_latch": False, "voltage_v": 11.7}}
 
@@ -163,12 +166,13 @@ def test_6_motion_brief_dropout_hold_state():
     for _ in range(3):
         r = det.process_frame(green_img.copy(), {"tl_debounce_frames": 3, "tl_hold_frames": 2}, draw_overlay=False, injected_poles=pole)
     assert r["state"] == "GREEN"
+    blank_img = np.full((360, 480, 3), 120, dtype=np.uint8)
     # 2 missed frames -> hold GREEN
     for _ in range(2):
-        r = det.process_frame(green_img.copy(), {"tl_debounce_frames": 3, "tl_hold_frames": 2}, draw_overlay=False, injected_poles=[])
+        r = det.process_frame(blank_img.copy(), {"tl_debounce_frames": 3, "tl_hold_frames": 2}, draw_overlay=False, injected_poles=[])
         assert r["state"] == "GREEN", r
     # 3rd missed frame -> clear to NONE
-    r = det.process_frame(green_img.copy(), {"tl_debounce_frames": 3, "tl_hold_frames": 2}, draw_overlay=False, injected_poles=[])
+    r = det.process_frame(blank_img.copy(), {"tl_debounce_frames": 3, "tl_hold_frames": 2}, draw_overlay=False, injected_poles=[])
     assert r["state"] == "NONE", r
     print("PASS test_6_motion_brief_dropout_hold_state")
 
@@ -303,6 +307,135 @@ def test_12_level2_stronger_front_core_beats_weak_opposite():
     print(f"PASS test_12_level2_stronger_front_core_beats_weak_opposite (area={res['area']}, score={res['score']})")
 
 
+
+def test_13_red_wait_survives_watchdog_and_resumes_on_green_color_and_pos():
+    """TRAFFIC_LIGHT_WAIT must clear _drive_active (no deadman watchdog cancel), then resume on GREEN (color & pos) without re-locking."""
+    for src_kind in ("color", "pos"):
+        with tempfile.TemporaryDirectory() as td:
+            h = _Harness(Path(td))
+            res = h.add_traffic_light({"x": 2.0, "y": 0.0, "approach_yaw": 0.0, "name": "路口#1"})
+            tl_id = res["item"]["id"]
+            h.nav_state["active"] = True
+            h.nav_state["state"] = "NAVIGATING"
+            h.nav_state["path"] = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.2, 0.5], [2.2, 1.8]]
+            h.nav_state["goal"] = [2.2, 1.8]
+
+            # Car was actively driving before hitting red light
+            h._drive_active = True
+            h._last_drive_mono = time.monotonic() - 0.1
+            h.pose = {"available": True, "x": 1.88, "y": 0.0, "yaw": 0.0}
+            h.update_traffic_light_detection({"state": "RED", "raw_state": "RED", "streak": 5, "area": 150, "source": src_kind, "ts": time.time()})
+            h._run_nav_tick_locked(time.monotonic())
+
+            assert h.nav_state["state"] == "TRAFFIC_LIGHT_WAIT"
+            assert h.nav_state["active"] is True
+            assert h.nav_state["vx"] == 0
+            # Crucial: _drive_active MUST be False so deadman watchdog (>300ms) never cancels nav during red-light wait!
+            assert h._drive_active is False, "_drive_active stayed True during TRAFFIC_LIGHT_WAIT -> watchdog would kill nav!"
+
+            # Light turns GREEN (either color or pos) -> immediately resumes with non-zero vx >= 150
+            h.update_traffic_light_detection({"state": "GREEN", "raw_state": "GREEN", "streak": 3, "area": 40, "source": src_kind, "ts": time.time()})
+            h._run_nav_tick_locked(time.monotonic())
+            assert h.nav_state["state"] == "NAVIGATING", h.nav_state
+            assert h.nav_state["active"] is True
+            assert h.nav_state["vx"] >= 150, h.nav_state["vx"]
+            assert h._drive_active is True
+            assert tl_id in h._tl_cleared_ids
+
+            # Next tick still at stop line, even if light briefly becomes NONE/RED -> green-passed latch prevents re-locking!
+            h.update_traffic_light_detection({"state": "NONE", "raw_state": "NONE", "streak": 3, "area": 0, "source": "none", "ts": time.time()})
+            h._run_nav_tick_locked(time.monotonic())
+            assert h.nav_state["state"] == "NAVIGATING" and h.nav_state["vx"] >= 150
+    print("PASS test_13_red_wait_survives_watchdog_and_resumes_on_green_color_and_pos")
+
+
+
+def test_14_straight_line_smooth_convergence_no_oscillation():
+    """Verify 0.05m resampling, continuous lookahead, micro-deadband, and non-oscillatory straight convergence."""
+    import math
+    from nav_route_mixin import _smooth_and_resample_path, CENTER_CMD
+
+    noisy = [[i * 0.20, (0.018 if i % 2 == 0 else -0.018)] for i in range(21)]
+    smooth = _smooth_and_resample_path(noisy, spacing_m=0.05, closed=False)
+    assert len(smooth) >= 75, f"Expected 0.05m resampled points, got {len(smooth)}"
+    max_y = max(abs(pt[1]) for pt in smooth[6:-6])
+    assert max_y < 0.010, f"Path jitter not smoothed enough: max_y={max_y}"
+
+    with tempfile.TemporaryDirectory() as td:
+        h = _Harness(Path(td))
+        h.nav_state["cfg"]["lookahead_m"] = 0.45
+        h.nav_state["cfg"]["kp"] = 0.85
+        h.nav_state["cfg"]["ki"] = 0.02
+        h.nav_state["cfg"]["kd"] = 0.08
+        h.nav_state["cfg"]["obs_enabled"] = False
+        h._begin_nav_locked([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [4.0, 0.0]], [4.0, 0.0], "test", preview=False)
+
+        x, y, yaw = 0.2, 0.06, 0.0
+        L = 0.26
+        v_mps = 0.35
+        dt = 0.10
+        ys = []
+        sign_flips = 0
+        prev_y = y
+        t_sim = time.monotonic()
+        for _ in range(45):
+            h.pose = {"available": True, "x": x, "y": y, "yaw": yaw}
+            h._last_pose_mono = t_sim
+            h._run_nav_tick_locked(t_sim)
+            rel = h.nav_state["steer"] - CENTER_CMD
+            delta = -(rel / 1450.0) * 0.38
+            x += v_mps * math.cos(yaw) * dt
+            y += v_mps * math.sin(yaw) * dt
+            yaw += (v_mps / L) * math.tan(delta) * dt
+            ys.append(y)
+            if (prev_y > 0.008 and y < -0.008) or (prev_y < -0.008 and y > 0.008):
+                sign_flips += 1
+            prev_y = y
+            t_sim += dt
+
+        assert abs(ys[-1]) < 0.025, f"Did not converge onto straight line: final y={ys[-1]:.4f}m"
+        assert min(ys) > -0.025, f"Overshot opposite side too much: min_y={min(ys):.4f}m"
+        assert sign_flips <= 1, f"Oscillated across centerline (sign_flips={sign_flips})"
+
+        h.pose = {"available": True, "x": 1.5, "y": 0.012, "yaw": math.radians(1.0)}
+        h._nav_prev_steer = 0
+        h._run_nav_tick_locked(t_sim)
+        assert h.nav_state["steer"] == CENTER_CMD, f"Expected deadband CENTER_CMD={CENTER_CMD}, got {h.nav_state['steer']}"
+    print(f"PASS test_14_straight_line_smooth_convergence_no_oscillation (final_y={ys[-1]*100:.2f}cm, min_y={min(ys)*100:.2f}cm, flips={sign_flips})")
+
+
+
+def test_15_close_range_2lamp_fallback_when_yolo_empty_and_negatives():
+    """When YOLO returns [], close-range black 2-lamp housing in lower-mid frame (y~0.50..0.78) triggers POLE(FB) -> GREEN/RED; orange chair/crosswalk -> NONE."""
+    det = TrafficLightDetector(enable_yolo=False)
+
+    # 1) Close-range 2-lamp black housing in lower-mid frame (y: 175..285 => cy=230=0.64H, bottom=0.79H) with glowing GREEN
+    img_g = _make_pole_frame(bot_green=True, white_core=True, pole_xyxy=(210, 175, 265, 285))
+    for _ in range(3):
+        rg = det.process_frame(img_g.copy(), {"tl_debounce_frames": 3, "tl_roi_bottom": 0.58}, draw_overlay=True, injected_poles=[])
+    assert rg["state"] == "GREEN" and rg["pole_fallback"] is True and rg["pole_bbox"] is not None, f"Fallback GREEN failed: {rg}"
+
+    # 2) Same close-range black housing with glowing RED in top half
+    det.reset()
+    img_r = _make_pole_frame(top_red=True, white_core=True, pole_xyxy=(210, 175, 265, 285))
+    for _ in range(3):
+        rr = det.process_frame(img_r.copy(), {"tl_debounce_frames": 3}, draw_overlay=False, injected_poles=[])
+    assert rr["state"] == "RED" and rr["pole_fallback"] is True, f"Fallback RED failed: {rr}"
+
+    # 3) Negative: bright orange chair + white wall + pink crosswalk (no vertical black housing!) -> MUST output NONE
+    det.reset()
+    neg = np.full((360, 480, 3), (185, 185, 190), dtype=np.uint8)
+    # Orange chair backrest
+    cv2.rectangle(neg, (80, 120), (170, 260), (40, 120, 235), -1)
+    # Pinkish crosswalk stripes
+    for yy in range(180, 250, 14):
+        cv2.rectangle(neg, (340, yy), (440, yy + 8), (175, 160, 210), -1)
+    for _ in range(3):
+        rn = det.process_frame(neg.copy(), {"tl_debounce_frames": 3}, draw_overlay=False, injected_poles=[])
+    assert rn["state"] == "NONE" and rn["pole_bbox"] is None, f"Negative chair/crosswalk triggered fallback: {rn}"
+    print(f"PASS test_15_close_range_2lamp_fallback_when_yolo_empty_and_negatives (fb_bbox={rg['pole_bbox']})")
+
+
 if __name__ == "__main__":
     test_1_stage2_top_red_bot_green_and_debounce()
     test_2_middle_zone_yellow_and_dark_orange_ignored()
@@ -316,4 +449,7 @@ if __name__ == "__main__":
     test_10_far_pole_white_core_position_3lamp_and_2lamp()
     test_11_unlit_housing_with_edge_white_wall_rejected()
     test_12_level2_stronger_front_core_beats_weak_opposite()
-    print("ALL 12 TWO-STAGE TRAFFIC LIGHT TESTS PASSED")
+    test_13_red_wait_survives_watchdog_and_resumes_on_green_color_and_pos()
+    test_14_straight_line_smooth_convergence_no_oscillation()
+    test_15_close_range_2lamp_fallback_when_yolo_empty_and_negatives()
+    print("ALL 15 TRAFFIC LIGHT & SMOOTH TRACKING TESTS PASSED")

@@ -170,7 +170,7 @@ def select_primary_pole(
     poles: list[dict[str, Any]],
     img_h: int,
     roi_top: float = 0.02,
-    roi_bottom: float = 0.72,
+    roi_bottom: float = 0.80,
     min_aspect: float = 1.15,
     min_area: int = 100,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
@@ -194,6 +194,7 @@ def select_primary_pole(
             "conf": round(float(p.get("conf", 0.0)), 3),
             "area": int(round(area)),
             "prox_score": round(prox_score, 1),
+            "fallback": bool(p.get("fallback", False)),
         }
         valid.append(item)
 
@@ -201,6 +202,140 @@ def select_primary_pole(
         return None, []
     valid.sort(key=lambda d: d["prox_score"], reverse=True)
     return valid[0], valid
+
+
+
+
+def detect_poles_fallback(
+    bgr: np.ndarray,
+    roi_top: float = 0.08,
+    roi_bottom: float = 0.80,
+) -> list[dict[str, Any]]:
+    """Close-range fallback when YOLO misses a 2-lamp/3-lamp pole: bright RED/GREEN core inside a vertical black housing."""
+    h, w = bgr.shape[:2]
+    y0 = max(0, min(h - 4, int(round(h * roi_top))))
+    y1 = max(y0 + 4, min(h, int(round(h * roi_bottom))))
+    roi = bgr[y0:y1, :]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    v_chan = hsv[:, :, 2]
+
+    b_c = roi[:, :, 0].astype(np.int16)
+    g_c = roi[:, :, 1].astype(np.int16)
+    r_c = roi[:, :, 2].astype(np.int16)
+
+    # Strict glowing RED or GREEN seeds (V >= 230 peak checked per blob)
+    red_m = cv2.bitwise_and(
+        cv2.bitwise_or(cv2.inRange(hsv, (0, 95, 130), (12, 255, 255)), cv2.inRange(hsv, (166, 95, 130), (180, 255, 255))),
+        ((r_c - g_c >= 55) & (r_c - b_c >= 55) & (r_c >= 130) & (g_c * 100 <= r_c * 60) & (b_c * 100 <= r_c * 62)).astype(np.uint8) * 255,
+    )
+    green_m = cv2.bitwise_and(
+        cv2.inRange(hsv, (38, 55, 110), (98, 255, 255)),
+        ((g_c - r_c >= 20) & (g_c - b_c >= 16) & (g_c >= 110)).astype(np.uint8) * 255,
+    )
+
+    # Merge overexposed white cores (V >= 230) surrounded by strong red/green halo
+    white_core = cv2.inRange(hsv, (0, 0, 230), (180, 80, 255))
+    if cv2.countNonZero(white_core) >= 4:
+        halo_r = ((r_c - g_c >= 55) & (r_c - b_c >= 55) & (r_c >= 120) & (g_c * 100 <= r_c * 60) & (b_c * 100 <= r_c * 62)).astype(np.uint8) * 255
+        halo_g = ((g_c - r_c >= 16) & (g_c - b_c >= 14) & (g_c >= 100)).astype(np.uint8) * 255
+        n_wc, wc_lab, wc_st, _ = cv2.connectedComponentsWithStats(white_core, connectivity=8)
+        k_ring = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        rh, rw = white_core.shape[:2]
+        for i in range(1, n_wc):
+            a = int(wc_st[i, cv2.CC_STAT_AREA])
+            if a < 4 or a > 1200:
+                continue
+            bx, by, bw, bh = int(wc_st[i, 0]), int(wc_st[i, 1]), int(wc_st[i, 2]), int(wc_st[i, 3])
+            if max(bw / float(max(1, bh)), bh / float(max(1, bw))) > 2.4:
+                continue
+            px0, py0, px1, py1 = max(0, bx - 6), max(0, by - 6), min(rw, bx + bw + 6), min(rh, by + bh + 6)
+            sub_wc = (wc_lab[py0:py1, px0:px1] == i).astype(np.uint8) * 255
+            ring = cv2.subtract(cv2.dilate(sub_wc, k_ring, iterations=1), sub_wc)
+            rc = cv2.countNonZero(cv2.bitwise_and(ring, halo_r[py0:py1, px0:px1]))
+            gc = cv2.countNonZero(cv2.bitwise_and(ring, halo_g[py0:py1, px0:px1]))
+            min_h = max(6, int(round(a * 0.22)))
+            if gc >= min_h and gc >= rc * 1.15:
+                green_m[py0:py1, px0:px1] = cv2.bitwise_or(green_m[py0:py1, px0:px1], sub_wc)
+            elif rc >= max(10, int(round(a * 0.28))) and rc >= gc * 1.25:
+                red_m[py0:py1, px0:px1] = cv2.bitwise_or(red_m[py0:py1, px0:px1], sub_wc)
+
+    k3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    lamp_union = cv2.morphologyEx(cv2.bitwise_or(red_m, green_m), cv2.MORPH_OPEN, k3)
+
+    n_l, labels, stats, centroids = cv2.connectedComponentsWithStats(lamp_union, connectivity=8)
+    if n_l <= 1:
+        return []
+
+    full_hsv_v = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)[:, :, 2]
+    poles_out: list[dict[str, Any]] = []
+    seen_boxes: list[tuple[int, int, int, int]] = []
+
+    for i in range(1, n_l):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if area < 12 or area > 3500:
+            continue
+        bx, by, bw, bh = int(stats[i, 0]), int(stats[i, 1]), int(stats[i, 2]), int(stats[i, 3])
+        if max(bw / float(max(1, bh)), bh / float(max(1, bw))) > 2.4:
+            continue
+        cm = labels[by:by + bh, bx:bx + bw] == i
+        lv = v_chan[by:by + bh, bx:bx + bw][cm]
+        if int(lv.max()) < 230 or int((lv >= 210).sum()) < max(4, int(round(area * 0.06))):
+            continue
+
+        # Full-image coordinates of lamp center
+        cx = int(round(centroids[i][0]))
+        cy = y0 + int(round(centroids[i][1]))
+        lx1, ly1, lx2, ly2 = bx, y0 + by, bx + bw, y0 + by + bh
+
+        # Search local window around glowing lamp for dark vertical housing (V < 85)
+        win_w = max(36, int(round(bw * 3.0)))
+        win_h = max(80, int(round(bh * 5.2)))
+        wx1 = max(0, cx - win_w)
+        wx2 = min(w, cx + win_w)
+        wy1 = max(0, cy - win_h)
+        wy2 = min(h, cy + win_h)
+        patch_v = full_hsv_v[wy1:wy2, wx1:wx2]
+        dark = (patch_v < 85).astype(np.uint8) * 255
+        # Bridge the glowing lamp hole inside the dark housing so the housing stays one vertical contour
+        dark[max(0, ly1 - wy1):min(wy2 - wy1, ly2 - wy1), max(0, lx1 - wx1):min(wx2 - wx1, lx2 - wx1)] = 255
+        k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
+        dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, k_close)
+        dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
+
+        nh, hlab, hst, _ = cv2.connectedComponentsWithStats(dark, connectivity=8)
+        lamp_label = int(hlab[min(wy2 - wy1 - 1, max(0, cy - wy1)), min(wx2 - wx1 - 1, max(0, cx - wx1))])
+        if lamp_label <= 0:
+            continue
+        hx = int(hst[lamp_label, cv2.CC_STAT_LEFT])
+        hy = int(hst[lamp_label, cv2.CC_STAT_TOP])
+        hw = int(hst[lamp_label, cv2.CC_STAT_WIDTH])
+        hh = int(hst[lamp_label, cv2.CC_STAT_HEIGHT])
+        h_box_area = hw * hh
+        if hw < 14 or hh < 24 or h_box_area < 400:
+            continue
+        h_aspect = hh / float(max(1, hw))
+        if h_aspect < 1.20 or h_aspect > 5.0:
+            continue
+        # Housing fill ratio (reject thin L-shaped shadows or scattered edges)
+        if int(hst[lamp_label, cv2.CC_STAT_AREA]) / float(h_box_area) < 0.45:
+            continue
+
+        # Verify interior of housing (excluding the glowing lamp bbox) is truly dark (median_V <= 95)
+        fx1, fy1, fx2, fy2 = wx1 + hx, wy1 + hy, wx1 + hx + hw, wy1 + hy + hh
+        hp_v = full_hsv_v[fy1:fy2, fx1:fx2]
+        mask_no_lamp = np.ones(hp_v.shape, dtype=bool)
+        mask_no_lamp[max(0, ly1 - fy1):min(hp_v.shape[0], ly2 - fy1), max(0, lx1 - fx1):min(hp_v.shape[1], lx2 - fx1)] = False
+        bg_vals = hp_v[mask_no_lamp]
+        if bg_vals.size < 40 or float(np.median(bg_vals)) > 95.0:
+            continue
+
+        key = (fx1 // 8, fy1 // 8, fx2 // 8, fy2 // 8)
+        if key in seen_boxes:
+            continue
+        seen_boxes.append(key)
+        poles_out.append({"xyxy": [fx1, fy1, fx2, fy2], "conf": 0.50, "fallback": True})
+
+    return poles_out
 
 
 def _score_zone_lamp(
@@ -548,7 +683,8 @@ class TrafficLightDetector:
     ) -> dict[str, Any]:
         c = cfg or {}
         roi_top = float(c.get("tl_roi_top", 0.02))
-        roi_bottom = float(c.get("tl_roi_bottom", 0.72))
+        # Ensure close-range poles in mid-lower frame (up to y_center <= 0.80) are never clipped
+        roi_bottom = max(0.80, float(c.get("tl_roi_bottom", 0.80)))
         yolo_conf = float(c.get("tl_yolo_conf", 0.18))
         min_area = int(c.get("tl_min_area", 12))
         debounce = max(1, int(c.get("tl_debounce_frames", 3)))
@@ -570,6 +706,13 @@ class TrafficLightDetector:
         primary_pole, valid_poles = select_primary_pole(
             raw_poles, img_h=h, roi_top=roi_top, roi_bottom=roi_bottom, min_aspect=1.15, min_area=100
         )
+        # Close-range black-housing + glowing lamp fallback ONLY when YOLO finds no valid pole
+        if primary_pole is None:
+            fb_poles = detect_poles_fallback(bgr, roi_top=max(0.05, roi_top), roi_bottom=roi_bottom)
+            if fb_poles:
+                primary_pole, valid_poles = select_primary_pole(
+                    fb_poles, img_h=h, roi_top=roi_top, roi_bottom=roi_bottom, min_aspect=1.15, min_area=400
+                )
 
         if primary_pole is not None:
             s2 = classify_pole_lamp(bgr, primary_pole["xyxy"], min_area=min_area)
@@ -580,11 +723,12 @@ class TrafficLightDetector:
             max_v = int(s2["max_v"])
             pole_bbox = primary_pole["xyxy"]
             pole_conf = float(primary_pole["conf"])
+            pole_fallback = bool(primary_pole.get("fallback", False))
             source = str(s2.get("source", "none"))
             conf = pole_conf if raw_state != "NONE" else 0.0
         else:
             raw_state, area, lamp_bbox, bright_core, max_v = "NONE", 0, None, 0, 0
-            pole_bbox, pole_conf, conf, source = None, 0.0, 0.0, "none"
+            pole_bbox, pole_conf, conf, source, pole_fallback = None, 0.0, 0.0, "none", False
 
         self._update_temporal(raw_state, debounce=debounce, hold_frames=hold_frames)
 
@@ -598,6 +742,7 @@ class TrafficLightDetector:
             "bbox": lamp_bbox,
             "pole_bbox": pole_bbox,
             "pole_conf": pole_conf,
+            "pole_fallback": pole_fallback,
             "poles": valid_poles,
             "confidence": round(conf, 3),
             "bright_core": bright_core,
@@ -633,7 +778,7 @@ class TrafficLightDetector:
             cv2.line(bgr, (x1, y1 + int(ph * 0.60)), (x2, y1 + int(ph * 0.60)), (160, 160, 160), 1)
             cv2.putText(
                 bgr,
-                f"POLE {res.get('pole_conf', 0.0):.2f}",
+                ("POLE(FB)" if res.get("pole_fallback") else f"POLE {res.get('pole_conf', 0.0):.2f}"),
                 (max(2, x1), max(14, y1 - 4)),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.45,

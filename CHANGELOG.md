@@ -25,6 +25,12 @@
     - **两阶段视觉架构**（`perception/traffic_light_detector.py`）：Stage 1 采用本地导出的 `YOLOv8n TensorRT FP16`（`models/yolov8n_fp16.engine`，已 gitignore，自动降级兜底至 `yolov8n.pt` FP16）检出竖直红绿灯柱（`h/w >= 1.15`、`area >= 100 px`，多灯柱按面积与底边 `y2` 选最近主灯）；Stage 2 实行上区（`0~40%` 仅判 `RED`）、中区（`40~60%` 跳过，彻底忽略黄灯与熄灭暗橙中灯罩）、下区（`60~100%` 仅判 `GREEN`）分级判色——近中距优先强色亮核（Level 1，`max V >= 220` + 抗 IMX219 紫红偏色），远距过曝白芯自动切入 Level 2 亮核上下位置辅助判色（兼容三灯与双灯，水平内缩 `15%~85%` + 暗壳基线 `median V <= 135`，前端叠字 `TL:RED(POS)` / `TL:GREEN(POS)`），并保留 3 帧消抖与 2 帧运动丢帧保持；
     - **地图路口标注与自动转向/等灯状态机**（`web_console/nav_route_mixin.py`、`server.py`、`index.html`、`panel_nav_route.js`）：`:18080` 新增「🚦 标注红绿灯」两点标注（停止线 + 入路口方向）并原子落盘至 `config/traffic_lights/<map_id>.json`；巡航进入路口观察区自动按路径转角判定 `RIGHT_TURN`（右转豁免 `RIGHT_EXEMPT` 不看灯）、`STRAIGHT` / `LEFT_TURN`（仅 `RED` 触发停止线前 `TRAFFIC_LIGHT_WAIT` 等待变绿续跑，黄灯忽略正常通行），严格保持 `E-STOP > 串口看门狗 > 雷达避障 > 红绿灯` 安全优先级；调参窗新增 `tl_yolo_conf` 等在线热调项；
     - **离线回归测试**：新建 `eval/test_traffic_light.py`，覆盖两阶段分级判色、远距白芯位置辅助、未亮灯边缘白墙防误报、近远双灯择优、四面灯柱正面绿压侧面红、直/左/右转向判定、右转豁免、黄灯放行、雷达避障优先与循环重布防，12 项回归测试全部通过。
+89. **完成红绿灯全链路收口修复与连续平滑寻迹升级（12-23）**：
+    - **近距双灯 Stage 1 兜底与纵向放宽**（`perception/traffic_light_detector.py`）：放宽 Stage 1 灯箱纵向截断至 `y_center <= max(tl_roi_bottom, 0.80)`（修复 `tl_roi_bottom=0.58` 误滤近距灯箱问题）；新增 `detect_poles_fallback()` 近距黑箱 + 强色亮核兜底分支（仅 YOLO 未检出时触发，严格校验 `V < 85` 竖直暗壳 `1.20 <= h/w <= 5.0`、`area >= 400 px`、`median_V <= 95`，前端标注 `POLE(FB)`，过滤橙色椅子/白墙/斑马线）；
+    - **`:18080` 红绿灯标注增删改查与按图落盘**（`web_console/nav_route_mixin.py`、`server.py`、`index.html`、`panel_nav_route.js`）：修复 `_tl_storage_path()` 绑定 `self.active_map` 自动切换与落盘 `config/traffic_lights/<map_id>.json`；补齐按 `id` 单点删除、`POST /api/nav/traffic_lights/undo` 撤销上一个与 `clear` 一键清空接口，前端工具栏与调参弹窗同步增加「↩️ 撤销」「🗑️ 清空红绿灯」及逐条删除按钮，删除时安全复位等待态；
+    - **根治红灯停车后变绿不起步（死人看门狗误杀）**：定位实车 `TRAFFIC_LIGHT_WAIT`（及 `OBSTACLE_PAUSE`）下发零速帧未清除 `_drive_active` 导致 300 ms 后被 `_deadman_watchdog_tick()` 取消导航（`"看门狗停车"`）的根因；主动零速等待时清 `_drive_active = False` 并刷新 `_last_drive_mono`（串口写失败仍立即 `UART_ERROR`），绿灯放行（兼容 `color` 与 `pos`）写入 `_tl_cleared_ids` 防重锁（驶离 `> 1.5 m` 自动重布防）并清零 PID 积分，补充 `[TL]` 状态切换日志；
+    - **连续平滑寻迹升级（消除直道 S 形画龙）**：新增 `_smooth_and_resample_path()` 保形平滑（单点最大偏移 `<= 2.5 cm`）+ `0.05 m` 等弧长重采样；新增 `_project_and_lookahead_locked()` 连续线段正交投影前瞻与真实正交 `cte_m`；加入直道微误差死区（`< 2.5 cm` 且 `< 2°` 抑制高频微调）与自适应舵角变化率限幅（直道 `180 / 0.1s`、弯道 `380 / 0.1s`）；
+    - **离线回归测试**：`eval/test_traffic_light.py` 扩展至 **15 / 15** 全部通过（新增看门狗防误杀+绿灯起步、直道平滑收敛 `flips=0`、近距双灯 `POLE(FB)` 与负样本拦截测试）。
 
 ---
 

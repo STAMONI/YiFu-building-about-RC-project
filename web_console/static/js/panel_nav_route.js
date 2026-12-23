@@ -18,6 +18,45 @@ async function navFetch(path, body) {
   return data;
 }
 
+
+window.deleteTrafficLightItem = async function deleteTrafficLightItem(tlId) {
+  if (!tlId) return;
+  await navAction('/api/nav/traffic_lights/delete', { id: tlId });
+};
+
+function renderTrafficLightLists() {
+  const items = navPanel.trafficLights || [];
+  const mainEl = navElem('nav-tl-list');
+  const modalEl = navElem('tune-tl-list');
+  const degTxt = (rad) => (Number(rad || 0) * 180 / Math.PI).toFixed(0) + '°';
+  if (mainEl) {
+    if (!items.length) {
+      mainEl.style.display = 'none';
+      mainEl.innerHTML = '';
+    } else {
+      mainEl.style.display = 'flex';
+      mainEl.innerHTML = items.map((tl, idx) =>
+        `<span style="display:inline-flex;align-items:center;gap:5px;padding:2px 7px;background:#fff;border:1px solid #cbd5e1;border-radius:999px;">`
+        + `<span>🚦 <b>${tl.name || ('路口#' + (idx + 1))}</b> (${Number(tl.x).toFixed(2)}, ${Number(tl.y).toFixed(2)}) · ${degTxt(tl.approach_yaw)}</span>`
+        + `<button type="button" onclick="deleteTrafficLightItem('${tl.id}')" style="border:none;background:#fee2e2;color:#b91c1c;border-radius:4px;padding:1px 6px;font-size:11px;cursor:pointer;font-weight:600;">删除</button>`
+        + `</span>`
+      ).join('');
+    }
+  }
+  if (modalEl) {
+    if (!items.length) {
+      modalEl.innerHTML = '<span style="color:#64748b;">当前地图暂无红绿灯标注</span>';
+    } else {
+      modalEl.innerHTML = items.map((tl, idx) =>
+        `<div style="display:flex;justify-content:space-between;align-items:center;padding:3px 6px;background:#fff;border:1px solid #e2e8f0;border-radius:5px;">`
+        + `<span>🚦 <b>${tl.name || ('路口#' + (idx + 1))}</b> · 停止线 (${Number(tl.x).toFixed(2)}, ${Number(tl.y).toFixed(2)}) · 朝向 ${degTxt(tl.approach_yaw)}</span>`
+        + `<button type="button" onclick="deleteTrafficLightItem('${tl.id}')" style="border:1px solid #fca5a5;background:#fef2f2;color:#b91c1c;border-radius:4px;padding:1px 8px;font-size:11px;cursor:pointer;font-weight:600;">删除</button>`
+        + `</div>`
+      ).join('');
+    }
+  }
+}
+
 function renderNavPanel() {
   const n = navPanel.nav;
   const r = navPanel.route;
@@ -29,7 +68,9 @@ function renderNavPanel() {
   navElem('nav-relocalize').disabled = !!busy || !!r.recording;
   if (navElem('nav-pick-pose')) navElem('nav-pick-pose').disabled = !!busy || !!r.recording;
   if (navElem('nav-add-tl')) navElem('nav-add-tl').disabled = !!busy || !!r.recording;
+  if (navElem('nav-undo-tl')) navElem('nav-undo-tl').disabled = !!navPanel.pending || !(navPanel.trafficLights && navPanel.trafficLights.length);
   if (navElem('nav-clear-tl')) navElem('nav-clear-tl').disabled = !!navPanel.pending || !(navPanel.trafficLights && navPanel.trafficLights.length);
+  renderTrafficLightLists();
   const tlBadge = navElem('nav-tl-badge');
   if (tlBadge) {
     const ts = n.tl_state || {};
@@ -266,6 +307,7 @@ navElem('nav-cancel').onclick = () => {
 navElem('nav-relocalize').onclick = () => navAction('/api/nav/relocalize');
 if (navElem('nav-pick-pose')) navElem('nav-pick-pose').onclick = () => navPosePick(!navPanel.pickingPose);
 if (navElem('nav-add-tl')) navElem('nav-add-tl').onclick = () => navAddTL(!navPanel.addingTL);
+if (navElem('nav-undo-tl')) navElem('nav-undo-tl').onclick = () => navAction('/api/nav/traffic_lights/undo');
 if (navElem('nav-clear-tl')) navElem('nav-clear-tl').onclick = () => {
   if (confirm('清空当前地图已标注的所有红绿灯路口？')) navAction('/api/nav/traffic_lights/clear');
 };

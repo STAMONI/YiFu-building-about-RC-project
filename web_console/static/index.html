@@ -156,9 +156,11 @@
         <div class="nav-row" style="font-size:12px;">
           <strong>红绿灯路口</strong>
           <button type="button" class="btn" id="nav-add-tl" aria-pressed="false" title="在地图上先点停止线位置，再沿行驶方向点第二下即可标注红绿灯路口">🚦 标注红绿灯</button>
-          <button type="button" class="btn" id="nav-clear-tl" title="清空当前地图已标注的所有红绿灯路口">清空红绿灯</button>
+          <button type="button" class="btn" id="nav-undo-tl" disabled title="撤销删除最近标注的一条红绿灯">↩️ 撤销</button>
+          <button type="button" class="btn" id="nav-clear-tl" disabled style="border-color:#dc2626;color:#b91c1c;" title="清空当前地图已标注的所有红绿灯路口">🗑️ 清空红绿灯</button>
           <span id="nav-tl-badge" class="badge" style="background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;font-size:11.5px;">🚦 CSI: 无灯 · 已标注 0 个路口（直行/左转看灯 · 右转豁免）</span>
         </div>
+        <div id="nav-tl-list" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;padding:4px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11.5px;"></div>
         <div class="nav-row" style="font-size:12px;background:#f8fafc;padding:5px 8px;border-radius:6px;border:1px solid #e2e8f0;">
           <strong>循迹调参</strong>
           <label>速度 <input id="nav-cfg-vx" type="range" min="150" max="300" step="10" value="180" style="width:68px;vertical-align:middle;" oninput="document.getElementById('nav-cfg-vx-v').textContent=this.value" onchange="syncNavTuning()" /> <b class="mono" id="nav-cfg-vx-v">180</b></label>
@@ -807,6 +809,7 @@ async function restartMapping() {
                 <div class="tune-row" data-key="tl_yolo_conf" data-min="0.08" data-max="0.60" data-step="0.02" data-label="灯箱检测置信度 tl_yolo_conf" data-hint="YOLOv8n Stage1 门槛，调低更易检出远灯"></div>
                 <div class="tune-row" data-key="tl_min_area" data-min="8" data-max="500" data-step="5" data-label="最小灯珠像素面积" data-hint="调大可滤除远处小光点"></div>
                 <div class="tune-row" data-key="tl_debounce_frames" data-min="1" data-max="8" data-step="1" data-label="红绿灯消抖帧数" data-hint="连续 N 帧一致才切换灯色"></div>
+                <div style="margin-top:6px;border-top:1px dashed #cbd5e1;padding-top:6px;"><div style="font-size:11.5px;font-weight:600;margin-bottom:4px;">当前地图已标注红绿灯列表</div><div id="tune-tl-list" style="display:flex;flex-direction:column;gap:4px;font-size:11.5px;">暂无标注</div></div>
               </div>
             </details>
           </div>
