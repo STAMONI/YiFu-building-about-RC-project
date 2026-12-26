@@ -1,0 +1,259 @@
+{
+  "cad_id": "default",
+  "nodes": {
+    "n0": [
+      -1.2512,
+      1.7688
+    ],
+    "n1": [
+      -1.9482,
+      1.3977
+    ],
+    "n2": [
+      -2.5809,
+      1.297
+    ],
+    "n3": [
+      -2.9361,
+      0.8181
+    ],
+    "n4": [
+      -2.8993,
+      0.0001
+    ],
+    "n5": [
+      -3.0461,
+      -0.8015
+    ],
+    "n6": [
+      -2.9007,
+      -1.4517
+    ],
+    "n7": [
+      -2.3607,
+      -1.7739
+    ],
+    "n8": [
+      -1.6694,
+      -1.7427
+    ],
+    "n9": [
+      -1.1861,
+      -1.3558
+    ],
+    "n10": [
+      -1.12,
+      -0.5362
+    ],
+    "n11": [
+      -0.8603,
+      0.048
+    ],
+    "n12": [
+      -0.0558,
+      0.0887
+    ],
+    "n13": [
+      0.5216,
+      -0.1664
+    ],
+    "n14": [
+      0.7296,
+      -0.7596
+    ],
+    "n15": [
+      0.8406,
+      -1.4078
+    ],
+    "n16": [
+      1.3936,
+      -1.7871
+    ],
+    "n17": [
+      2.2279,
+      -1.8075
+    ],
+    "n18": [
+      2.8667,
+      -1.6525
+    ],
+    "n19": [
+      3.227,
+      -1.0701
+    ],
+    "n20": [
+      3.2624,
+      -0.2499
+    ],
+    "n21": [
+      3.2429,
+      0.5863
+    ],
+    "n22": [
+      2.9411,
+      1.1822
+    ],
+    "n23": [
+      2.2997,
+      1.4054
+    ],
+    "n24": [
+      1.666,
+      1.2933
+    ],
+    "n25": [
+      1.1039,
+      0.9993
+    ],
+    "n26": [
+      0.4795,
+      1.1672
+    ],
+    "n27": [
+      -0.3304,
+      1.3608
+    ]
+  },
+  "edges": [
+    {
+      "from": "n0",
+      "to": "n1",
+      "bidirectional": true
+    },
+    {
+      "from": "n1",
+      "to": "n2",
+      "bidirectional": true
+    },
+    {
+      "from": "n2",
+      "to": "n3",
+      "bidirectional": true
+    },
+    {
+      "from": "n3",
+      "to": "n4",
+      "bidirectional": true
+    },
+    {
+      "from": "n4",
+      "to": "n5",
+      "bidirectional": true
+    },
+    {
+      "from": "n5",
+      "to": "n6",
+      "bidirectional": true
+    },
+    {
+      "from": "n6",
+      "to": "n7",
+      "bidirectional": true
+    },
+    {
+      "from": "n7",
+      "to": "n8",
+      "bidirectional": true
+    },
+    {
+      "from": "n8",
+      "to": "n9",
+      "bidirectional": true
+    },
+    {
+      "from": "n9",
+      "to": "n10",
+      "bidirectional": true
+    },
+    {
+      "from": "n10",
+      "to": "n11",
+      "bidirectional": true
+    },
+    {
+      "from": "n11",
+      "to": "n12",
+      "bidirectional": true
+    },
+    {
+      "from": "n12",
+      "to": "n13",
+      "bidirectional": true
+    },
+    {
+      "from": "n13",
+      "to": "n14",
+      "bidirectional": true
+    },
+    {
+      "from": "n14",
+      "to": "n15",
+      "bidirectional": true
+    },
+    {
+      "from": "n15",
+      "to": "n16",
+      "bidirectional": true
+    },
+    {
+      "from": "n16",
+      "to": "n17",
+      "bidirectional": true
+    },
+    {
+      "from": "n17",
+      "to": "n18",
+      "bidirectional": true
+    },
+    {
+      "from": "n18",
+      "to": "n19",
+      "bidirectional": true
+    },
+    {
+      "from": "n19",
+      "to": "n20",
+      "bidirectional": true
+    },
+    {
+      "from": "n20",
+      "to": "n21",
+      "bidirectional": true
+    },
+    {
+      "from": "n21",
+      "to": "n22",
+      "bidirectional": true
+    },
+    {
+      "from": "n22",
+      "to": "n23",
+      "bidirectional": true
+    },
+    {
+      "from": "n23",
+      "to": "n24",
+      "bidirectional": true
+    },
+    {
+      "from": "n24",
+      "to": "n25",
+      "bidirectional": true
+    },
+    {
+      "from": "n25",
+      "to": "n26",
+      "bidirectional": true
+    },
+    {
+      "from": "n26",
+      "to": "n27",
+      "bidirectional": true
+    },
+    {
+      "from": "n27",
+      "to": "n0",
+      "bidirectional": true
+    }
+  ]
+}

@@ -1095,6 +1095,26 @@ class NavRouteMixin:
         self.nav_state["path_seq"] += 1
         return self.get_nav_snapshot()
 
+    def _try_plan_cad_road_route(self, sx: float, sy: float, gx: float, gy: float, start_yaw: float | None = None) -> tuple[list | None, str]:
+        """Fail-safe circuit-breaker hook to standalone ~/VoxGuard/cad_road_planner.py."""
+        try:
+            root_str = str(Path(__file__).resolve().parents[1])
+            if root_str not in sys.path:
+                sys.path.insert(0, root_str)
+            import cad_aligner as _cad_al
+            import cad_road_planner as _crp
+            mid = self._current_tl_map_id()
+            al_res = _cad_al.get_alignment(mid)
+            al = al_res.get("alignment") if (isinstance(al_res, dict) and al_res.get("exists")) else None
+            if not al:
+                return None, ""
+            pts = _crp.plan_route_map_to_map((sx, sy), (gx, gy), al, start_yaw=start_yaw)
+            if isinstance(pts, list) and len(pts) >= 2:
+                return pts, "CAD 路网规划"
+        except Exception:
+            pass
+        return None, ""
+
     def set_nav_goal(self, body):
         try:
             gx, gy = _as_float(body["x"]), _as_float(body["y"])
@@ -1112,10 +1132,12 @@ class NavRouteMixin:
                 reason = self._nav_block_reason_locked()
                 if reason or self.nav_state["active"] or (self._drive_active and not preview):
                     return {"ok": False, "error": reason or "请先停止当前驾驶"}
-                sx, sy = self.pose["x"], self.pose["y"]
+                sx, sy, syaw = self.pose["x"], self.pose["y"], self.pose.get("yaw")
                 generation, meta = self._nav_generation, self.map_meta
                 keepout = self.nav_state["cfg"]["use_keepout"]
-            path, msg = self._plan_astar_path(sx, sy, gx, gy, use_keepout=keepout)
+            path, msg = self._try_plan_cad_road_route(sx, sy, gx, gy, start_yaw=syaw)
+            if not path:
+                path, msg = self._plan_astar_path(sx, sy, gx, gy, use_keepout=keepout)
             if not path:
                 return {"ok": False, "error": msg}
             with self.lock:
