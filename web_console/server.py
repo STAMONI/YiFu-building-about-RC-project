@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Jetson Orin Nano Unified Autonomous Driving & VoxGuard Fast-Slow Brain Console (Port 8080)."""
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 import urllib.request
 import os
 import subprocess
@@ -24,6 +24,7 @@ import time
 import cv2
 import numpy as np
 import rclpy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -51,6 +52,7 @@ from module_manager import ModuleManager
 import cad_aligner
 from nav_route_mixin import NavRouteMixin
 from perception.traffic_light_detector import TrafficLightDetector
+from perception.green_car_detector import GreenCarDetector
 from steering_calibration import CENTER_CMD, calibrated_steer
 from uart_monitor import UartLiveMonitor
 from ai_copilot import HybridAICopilot
@@ -87,11 +89,30 @@ def read_orin_temp_c() -> float | None:
 
 
 def _pgrep_alive(pattern: str) -> bool:
-    try:
-        r = subprocess.run(["pgrep", "-f", pattern], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.4)
-        return r.returncode == 0
-    except Exception:
+    """Zero-fork /proc cmdline scan (avoids CUDA/TRT page-table copy overhead of pgrep fork)."""
+    parts = [p for p in str(pattern or "").split("|") if p]
+    if not parts:
         return False
+    my_pid = os.getpid()
+    try:
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            if pid == my_pid:
+                continue
+            try:
+                raw = open(f"/proc/{pid}/cmdline", "rb").read()
+                if not raw:
+                    continue
+                cmd = raw.replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+                if any(p in cmd for p in parts):
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        return False
+    return False
 
 
 def _vlm_health_ok() -> bool:
@@ -293,6 +314,10 @@ class WebVizNode(NavRouteMixin, Node):
         self._anchor_frame: tuple[str, bytes] | None = None
         self._init_nav_route(VOXGUARD_DIR)
         self.tl_detector = TrafficLightDetector()
+        self.green_car_detector = GreenCarDetector()
+        self._latest_depth_m = None
+        self._latest_depth_ts = 0.0
+        self._green_infer_mono = 0.0
         self._servo_sweep: dict = {
             "active": False,
             "mode": "right_center",
@@ -305,10 +330,15 @@ class WebVizNode(NavRouteMixin, Node):
             "phase": "待机",
             "cycles": 0,
         }
-        self.create_timer(0.05, self._servo_sweep_tick)
-        self.create_timer(0.02, self._publish_uart_imu_tick)
-        self.create_timer(0.05, self._deadman_watchdog_tick)
-        self.create_timer(0.10, self._nav_control_tick)
+        self._cb_tf = MutuallyExclusiveCallbackGroup()
+        self._cb_ctrl = MutuallyExclusiveCallbackGroup()
+        self._cb_imu = MutuallyExclusiveCallbackGroup()
+        self._cb_vision = MutuallyExclusiveCallbackGroup()
+        self._cb_csi = MutuallyExclusiveCallbackGroup()
+        self.create_timer(0.05, self._servo_sweep_tick, callback_group=self._cb_ctrl)
+        self.create_timer(0.02, self._publish_uart_imu_tick, callback_group=self._cb_imu)
+        self.create_timer(0.05, self._deadman_watchdog_tick, callback_group=self._cb_ctrl)
+        self.create_timer(0.10, self._nav_control_tick, callback_group=self._cb_ctrl)
 
         # --- VoxGuard Fast-Slow Brain State & ROS 2 Subscriptions ---
         self._vox_start_lock = threading.Lock()
@@ -363,19 +393,21 @@ class WebVizNode(NavRouteMixin, Node):
         self.pub_vox_cmd = self.create_publisher(String, "/voxguard/command", 10)
         self.pub_vox_anchors = self.create_publisher(String, "/voxguard/semantic_anchors", 10)
         self._vox_rgb_subs: dict = {}
-        self._vox_rgb_subs[RGB_TOPIC] = self.create_subscription(Image, RGB_TOPIC, lambda m, t=RGB_TOPIC: self._on_vox_rgb(m, t), 5)
+        self._vox_rgb_subs[RGB_TOPIC] = self.create_subscription(
+            Image, RGB_TOPIC, lambda m, t=RGB_TOPIC: self._on_vox_rgb(m, t), 5, callback_group=self._cb_vision
+        )
         if RGB_TOPIC != "/csi_camera/image_raw":
             self._vox_rgb_subs["/csi_camera/image_raw"] = self.create_subscription(
-                Image, "/csi_camera/image_raw", lambda m: self._on_vox_rgb(m, "/csi_camera/image_raw"), 5
+                Image, "/csi_camera/image_raw", lambda m: self._on_vox_rgb(m, "/csi_camera/image_raw"), 5, callback_group=self._cb_csi
             )
         self._cam_jpegs: dict[str, bytes] = {}
         self._cam_ts: dict[str, float] = {}
         self._cam_enc_mono: dict[str, float] = {}
         self._vox_rgb_subs["/lane_detect/image_debug"] = self.create_subscription(
-            Image, "/lane_detect/image_debug", lambda m: self._on_vox_rgb(m, "/lane_detect/image_debug"), 5
+            Image, "/lane_detect/image_debug", lambda m: self._on_vox_rgb(m, "/lane_detect/image_debug"), 5, callback_group=self._cb_vision
         )
         self._vox_rgb_subs["/camera/depth/image_raw"] = self.create_subscription(
-            Image, "/camera/depth/image_raw", self._on_depth_preview, 5
+            Image, "/camera/depth/image_raw", self._on_depth_preview, 5, callback_group=self._cb_vision
         )
         self.create_subscription(String, "/lane_detect/state", self._on_lane_detect_state, 10)
         self.create_subscription(String, "/voxguard/semantic_anchors", self._on_vox_anchor, 10)
@@ -386,7 +418,7 @@ class WebVizNode(NavRouteMixin, Node):
 
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
-        self.create_timer(0.05, self._poll_tf)
+        self.create_timer(0.05, self._poll_tf, callback_group=self._cb_tf)
         self.create_timer(2.0, self._broadcast_params)
 
 
@@ -574,21 +606,38 @@ class WebVizNode(NavRouteMixin, Node):
             return result, HTTPStatus.OK
 
     def _deadman_watchdog_tick(self) -> None:
+        triggered_gap_ms = 0
+        triggered_limit_ms = 300
         with self.lock:
-            if not self._drive_active or time.monotonic() - self._last_drive_mono <= 0.30:
+            if not self._drive_active:
                 return
+            is_auto_nav = bool(self.nav_state.get("active"))
+            limit_s = 1.0 if is_auto_nav else 0.30
+            gap_s = time.monotonic() - self._last_drive_mono
+            if gap_s <= limit_s:
+                return
+            triggered_gap_ms = int(round(gap_s * 1000.0))
+            triggered_limit_ms = int(round(limit_s * 1000.0))
             self.uart_mon.periodic_stop()
             self._watchdog_stops += 1
-            if self.nav_state["active"]:
+            if is_auto_nav:
                 self._cancel_nav_locked("看门狗停车")
+                self.push_event_log(
+                    "error",
+                    "SAFETY",
+                    f"看门狗停车: {triggered_gap_ms}ms 无控制续帧 (阈值 {triggered_limit_ms}ms)",
+                )
             uart_res = self.uart_mon.send_structured(0, 0, 0, 0, 0)
             self._publish_zero_cmd_vel(1)
             if uart_res.get("ok"):
                 self._invalidate_drive_locked()
             else:
                 # Keep _drive_active=True so watchdog retries stop frame until write succeeds
-                self._last_drive_mono = time.monotonic() - 0.25
-        self._vox_push_event("Dead-man 看门狗触发 (>300ms 无续帧)：已自动下发零速停车并停止周期发送", "warn")
+                self._last_drive_mono = time.monotonic() - (limit_s - 0.05)
+        self._vox_push_event(
+            f"Dead-man 看门狗触发 ({triggered_gap_ms}ms > {triggered_limit_ms}ms 无续帧)：已自动下发零速停车并停止周期发送",
+            "warn",
+        )
 
     def _cancel_nav2_async(self, reason: str = "") -> None:
         now = time.monotonic()
@@ -618,6 +667,8 @@ class WebVizNode(NavRouteMixin, Node):
             epoch = self._drive_epoch
         self._cancel_nav2_async()
         self._vox_push_event("急停已锁存：已发布 ROS 零速并尝试取消 Nav2", "warn")
+        if hasattr(self, "push_event_log"):
+            self.push_event_log("error", "SAFETY", "已触发急停 (E-STOP)")
         if hasattr(self, "announcer"):
             self.announcer.announce("estop")
         return {"ok": True, "estop_latched": True, "uart_zero": bool(uart.get("ok")), "drive_epoch": epoch}
@@ -786,7 +837,7 @@ class WebVizNode(NavRouteMixin, Node):
     def _update_nav_pose(self, position, orientation, stamp, source):
         stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
         age_s = (self.get_clock().now().nanoseconds - stamp_ns) / 1e9
-        if stamp_ns == 0 or not -0.5 <= age_s <= 2.0:
+        if stamp_ns == 0 or not -0.5 <= age_s <= 3.0:
             return
         x, y, yaw = float(position.x), float(position.y), quat_to_yaw(orientation)
         if not all(map(math.isfinite, (x, y, yaw))):
@@ -981,6 +1032,9 @@ class WebVizNode(NavRouteMixin, Node):
                 depth_m = np.frombuffer(msg.data, dtype=np.float32).reshape((h, w))
             else:
                 return
+            with self.lock:
+                self._latest_depth_m = depth_m
+                self._latest_depth_ts = now_mono
             valid = np.isfinite(depth_m) & (depth_m > 0.10) & (depth_m < 8.0)
             # Near (0.2m) -> 255 (warm red), Far (4.5m) -> 0 (cool blue)
             norm = np.clip((4.5 - depth_m) / (4.5 - 0.2), 0.0, 1.0)
@@ -1016,11 +1070,17 @@ class WebVizNode(NavRouteMixin, Node):
         with self.lock:
             wanted = self._vox_cam_topic
             src_mode = self._vox_cam_source
+            active_ft = getattr(self, "_vox_cam_frame_topic", "")
+            wanted_fresh = (now_wall - self._topic_ts_map.get(wanted, 0.0)) <= 2.0
         is_primary = (not topic_name) or (src_mode != "auto" and topic_name == wanted) or (
-            src_mode == "auto" and (topic_name == wanted or (now_wall - self._vox_cam_ts) > 2.0)
+            src_mode == "auto" and (
+                topic_name == wanted
+                or (not wanted_fresh and topic_name == active_ft)
+                or (now_wall - self._vox_cam_ts) > 2.0
+            )
         )
         need_feed_cache = bool(topic_name) and ((now_mono - self._cam_enc_mono.get(topic_name, 0.0)) >= 0.25)
-        need_primary = is_primary and ((now_mono - self._vox_cam_encode_mono) >= 0.10)
+        need_primary = is_primary and ((now_mono - self._vox_cam_encode_mono) >= 0.11)
         if not need_primary and not need_feed_cache:
             return
         if need_primary:
@@ -1051,15 +1111,51 @@ class WebVizNode(NavRouteMixin, Node):
                     with self.lock:
                         tl_cfg = dict(self.nav_state.get("cfg", {}))
                     if tl_cfg.get("tl_enabled", True):
-                        tl_res = self.tl_detector.process_frame(
-                            resized,
-                            cfg=tl_cfg,
-                            draw_overlay=bool(tl_cfg.get("tl_draw_overlay", True)),
-                        )
-                        self.update_traffic_light_detection(tl_res)
+                        last_tl_m = float(getattr(self, "_tl_infer_mono", 0.0))
+                        draw_tl = bool(tl_cfg.get("tl_draw_overlay", True))
+                        if (now_mono - last_tl_m) >= 0.20:
+                            self._tl_infer_mono = now_mono
+                            tl_res = self.tl_detector.process_frame(
+                                resized,
+                                cfg=tl_cfg,
+                                draw_overlay=draw_tl,
+                            )
+                            self._last_tl_overlay = tl_res
+                            self.update_traffic_light_detection(tl_res)
+                        elif draw_tl:
+                            prev_tl = getattr(self, "_last_tl_overlay", None)
+                            if prev_tl and (now_mono - last_tl_m) <= 0.60:
+                                self.tl_detector._draw_overlay(resized, prev_tl)
                 except Exception:
                     pass
-            ok, jpg = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), 55])
+            if topic_name == "/camera/color/image_raw":
+                try:
+                    with self.lock:
+                        ov_cfg = dict(self.nav_state.get("cfg", {}))
+                        d_map = self._latest_depth_m if (now_mono - self._latest_depth_ts) <= 1.5 else None
+                    if ov_cfg.get("overtake_enabled", True) and self.should_run_overtake_detector():
+                        if (now_mono - self._green_infer_mono) >= 0.20:
+                            self._green_infer_mono = now_mono
+                            g_res = self.green_car_detector.process_frame(
+                                resized,
+                                d_map,
+                                cfg=ov_cfg,
+                                draw_overlay=True,
+                                now_ts=now_mono,
+                            )
+                            self._last_green_overlay = g_res
+                            self.update_green_car_detection(g_res)
+                        else:
+                            prev_g = getattr(self, "_last_green_overlay", None)
+                            if prev_g and (now_mono - float(prev_g.get("ts", 0.0))) <= 0.6:
+                                self.green_car_detector.draw_overlay(resized, prev_g)
+                except Exception:
+                    pass
+            enc_img = resized
+            if out_w > 360:
+                enc_h = max(1, int(round(out_h * (360.0 / float(out_w)))))
+                enc_img = cv2.resize(resized, (360, enc_h), interpolation=cv2.INTER_AREA)
+            ok, jpg = cv2.imencode(".jpg", enc_img, [int(cv2.IMWRITE_JPEG_QUALITY), 45])
             if ok:
                 jpg_bytes = jpg.tobytes()
                 with self.lock:
@@ -1109,15 +1205,21 @@ class WebVizNode(NavRouteMixin, Node):
             src = self._vox_cam_source
             if src == "lane":
                 return (self.lane_jpeg if lane_ok else None), "/lane/image_overlay/compressed" if lane_ok else ""
+            csi_raw_jpg = self._cam_jpegs.get("/csi_camera/image_raw")
+            csi_raw_ok = (csi_raw_jpg is not None) and ((now_wall - self._cam_ts.get("/csi_camera/image_raw", 0.0)) <= 3.0)
             if src == "csi":
                 if vox_ok:
                     return self._vox_cam_jpeg, self._vox_cam_topic
+                if csi_raw_ok:
+                    return csi_raw_jpg, "/csi_camera/image_raw"
                 return (self.csi_jpeg if csi_ok else None), self.csi_frame_topic if csi_ok else ""
             if src == "rgb" or src.startswith("/"):
                 return (self._vox_cam_jpeg if vox_ok else None), self._vox_cam_topic if vox_ok else ""
             # auto
             if vox_ok:
                 return self._vox_cam_jpeg, self._vox_cam_topic
+            if csi_raw_ok:
+                return csi_raw_jpg, "/csi_camera/image_raw"
             if lane_ok:
                 return self.lane_jpeg, "/lane/image_overlay/compressed"
             if csi_ok:
@@ -1232,6 +1334,8 @@ class WebVizNode(NavRouteMixin, Node):
     def publish_vox_command(self, cmd_text: str) -> dict:
         # Force fresh health check before dispatching
         self._vox_health_ts = 0.0
+        self._csi_error_state = None
+        self._ensure_bg_health_thread()
         snap = self.get_vox_snapshot()
         svcs = snap.get("services") or {}
         if not svcs.get("vlm") or not svcs.get("slow"):
@@ -1429,30 +1533,97 @@ class WebVizNode(NavRouteMixin, Node):
         finally:
             self._slam_lock.release()
 
-    def get_vox_snapshot(self) -> dict:
-        now = time.monotonic()
-        if (now - self._vox_health_ts) >= 2.0:
-            self._vox_health_ts = now
-            svcs = {
-                "vlm": _vlm_health_ok(),
-                "slow": _pgrep_alive("semantic_grounding_node.py"),
-                "tracker": _pgrep_alive("dynamic_tracker_node.py"),
-                "detector": _pgrep_alive("fast_detector_node.py"),
-                "nav2": _pgrep_alive("bt_navigator|controller_server|planner_server"),
-                "csi": _pgrep_alive("csi_lane_node.py|csi_camera_node.py"),
-                "depth": _pgrep_alive("astra_camera_node"),
-                "lidar": _pgrep_alive("ros_scan_node.py|ldlidar"),
-            }
-            temp_c = read_orin_temp_c()
-            with self.lock:
-                self._vox_health_cache = svcs
-                self._vox_temp_c = temp_c
-                if self.vox_state["system_status"] != "starting":
-                    if svcs["vlm"] and svcs["slow"] and svcs["tracker"]:
-                        self.vox_state["system_status"] = "running"
-        mods = self.mod_mgr.get_all_status()
+    def _check_csi_health_edge(self, svcs: dict | None = None) -> bool:
+        """Edge-triggered CSI camera health monitor (writes at most 1 CAMERA log per state transition)."""
+        now_wall = time.time()
         with self.lock:
-            self.vox_state["mem"] = read_orin_mem_info()
+            csi_ts = max(
+                float(self._topic_ts_map.get("/csi_camera/image_raw", 0.0)),
+                float(self._cam_ts.get("/csi_camera/image_raw", 0.0)),
+            )
+            csi_live = (csi_ts > 0.0) and ((now_wall - csi_ts) <= 4.0)
+        csi_err = False
+        if not csi_live:
+            log_path = VOXGUARD_DIR / "logs" / "csi_lane.log"
+            tail_txt = ""
+            try:
+                if log_path.is_file():
+                    with log_path.open("rb") as f:
+                        f.seek(0, os.SEEK_END)
+                        sz = f.tell()
+                        f.seek(max(0, sz - 2048), os.SEEK_SET)
+                        tail_txt = f.read().decode("utf-8", errors="ignore")
+            except OSError:
+                tail_txt = ""
+            if "No cameras available" in tail_txt or "Cannot open camera" in tail_txt:
+                csi_err = True
+            elif (svcs or {}).get("csi") and not any(
+                os.path.exists(f"/dev/video{i}") for i in range(4)
+            ):
+                csi_err = True
+        prev_err = getattr(self, "_csi_error_state", None)
+        with self.lock:
+            self.vox_state["csi_error"] = bool(csi_err)
+        if csi_err:
+            if prev_err is not True:
+                self._csi_error_state = True
+                self.push_event_log(
+                    "warn",
+                    "CAMERA",
+                    "CSI摄像头未检测到 (No cameras available)，请断电检查排线或查看 IMX219 I²C 枚举",
+                )
+        elif csi_live:
+            if prev_err is True:
+                self._csi_error_state = False
+                self.push_event_log("ok", "CAMERA", "CSI摄像头已恢复在线")
+            elif prev_err is None:
+                self._csi_error_state = False
+        return csi_err
+
+    def _ensure_bg_health_thread(self) -> None:
+        if getattr(self, "_bg_health_started", False):
+            return
+        self._bg_health_started = True
+        self._bg_mods_cache = {}
+        self._bg_mem_cache = {}
+
+        def _loop():
+            while True:
+                try:
+                    svcs = {
+                        "vlm": _vlm_health_ok(),
+                        "slow": _pgrep_alive("semantic_grounding_node.py"),
+                        "tracker": _pgrep_alive("dynamic_tracker_node.py"),
+                        "detector": _pgrep_alive("fast_detector_node.py"),
+                        "nav2": _pgrep_alive("bt_navigator|controller_server|planner_server"),
+                        "csi": _pgrep_alive("csi_lane_node.py|csi_camera_node.py"),
+                        "depth": _pgrep_alive("astra_camera_node"),
+                        "lidar": _pgrep_alive("ros_scan_node.py|ldlidar"),
+                    }
+                    temp_c = read_orin_temp_c()
+                    mem_info = read_orin_mem_info()
+                    mods = self.mod_mgr.get_all_status(force=True)
+                    with self.lock:
+                        self._vox_health_cache = svcs
+                        self._vox_temp_c = temp_c
+                        self._bg_mods_cache = mods
+                        self._bg_mem_cache = mem_info
+                        self._vox_health_ts = time.monotonic()
+                        if self.vox_state["system_status"] != "starting":
+                            if svcs["vlm"] and svcs["slow"] and svcs["tracker"]:
+                                self.vox_state["system_status"] = "running"
+                    self._check_csi_health_edge(svcs)
+                except Exception:
+                    pass
+                time.sleep(5.0)
+
+        threading.Thread(target=_loop, daemon=True).start()
+
+    def get_vox_snapshot(self) -> dict:
+        self._ensure_bg_health_thread()
+        mods = getattr(self, "_bg_mods_cache", None) or {}
+        with self.lock:
+            self.vox_state["mem"] = getattr(self, "_bg_mem_cache", None) or {}
             self.vox_state["temp_c"] = self._vox_temp_c
             self.vox_state["services"] = dict(self._vox_health_cache)
             vox_cam_ok = (self._vox_cam_jpeg is not None and (time.time() - self._vox_cam_ts) <= 3.0)
@@ -1654,13 +1825,33 @@ class WebVizNode(NavRouteMixin, Node):
                 "lane_vis": dict(self.lane_vis_meta),
             }
 
+    def _get_copilot_status_cached(self) -> dict:
+        now = time.monotonic()
+        cached = getattr(self, "_copilot_status_cache", None)
+        last_ts = float(getattr(self, "_copilot_status_ts", 0.0))
+        if cached is not None and (now - last_ts) < 10.0:
+            return cached
+        if not getattr(self, "_copilot_refreshing", False):
+            self._copilot_refreshing = True
+            self._copilot_status_ts = now
+            def _bg():
+                try:
+                    self._copilot_status_cache = self.copilot.get_status()
+                except Exception:
+                    pass
+                finally:
+                    self._copilot_refreshing = False
+            threading.Thread(target=_bg, daemon=True).start()
+        return cached if cached is not None else {"active_mode": "CLOUD", "cloud_online": False, "ollama_online": False, "last_error": ""}
+
     def get_status(self) -> dict:
         # Perform potentially slow I/O (VLM probe, subprocess, log tails) OUTSIDE self.lock
         # so /api/estop and 50ms deadman watchdog are never blocked.
-        modules_snap = self.mod_mgr.get_all_status()
+        self._ensure_bg_health_thread()
+        modules_snap = getattr(self, "_bg_mods_cache", None) or {}
         csi_snap = self.get_csi_status()
         uart_snap = self._get_merged_uart_mon()
-        ai_snap = self.copilot.get_status()
+        ai_snap = self._get_copilot_status_cached()
         tts_snap = self.tts.get_config()
         vox_snap = self.get_vox_snapshot()
 
@@ -2022,6 +2213,7 @@ class WebVizNode(NavRouteMixin, Node):
             with self.lock:
                 self._load_traffic_lights()
                 self._tl_seq += 1
+            self._load_saved_route(clean)
             self._preload_slam_map_to_ui(clean, mdir)
             cad_info = self._apply_map_cad_alignment(clean)
 
@@ -2198,6 +2390,17 @@ def make_handler(ros_node: WebVizNode):
     placeholder = make_placeholder_jpeg()
 
     class Handler(BaseHTTPRequestHandler):
+        def do_DELETE(self):
+            path = self.path.split("?", 1)[0]
+            if path.startswith("/api/cad/routes/"):
+                rid = unquote(path[len("/api/cad/routes/"):]).strip()
+                qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                cid = (qs.get("cad_id") or [""])[0].strip()
+                res = cad_aligner.unbind_cad_route(rid, cad_id=cid)
+                self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.NOT_FOUND)
+                return
+            self._send_json({"ok": False, "error": f"not found: {path}"}, HTTPStatus.NOT_FOUND)
+
         def log_message(self, fmt, *args):
             return
 
@@ -2309,12 +2512,19 @@ def make_handler(ros_node: WebVizNode):
                 self._send_json(ros_node.update_nav_config({}))
             elif path == "/api/route":
                 self._send_json(ros_node.get_route_snapshot())
+            elif path == "/api/route/list":
+                self._send_json(ros_node.get_route_list())
             elif path == "/api/servo":
                 self._send_json({"ok": True, **ros_node._get_servo_snapshot()})
             elif path == "/api/nav/traffic_lights":
                 self._send_json(ros_node.get_traffic_lights())
             elif path == "/api/nav/status":
                 self._send_json({"ok": True, **ros_node.get_nav_slim()})
+            elif path == "/api/nav/logs":
+                qs = parse_qs(self.path.partition("?")[2])
+                since_seq = int((qs.get("since_seq") or ["0"])[0] or 0)
+                limit = int((qs.get("limit") or ["60"])[0] or 60)
+                self._send_json({"ok": True, "logs": ros_node.get_event_logs(since_seq=since_seq, limit=limit)})
             elif path == "/api/status":
                 self._send_json(ros_node.get_status())
             elif path == "/api/live/state":
@@ -2353,6 +2563,32 @@ def make_handler(ros_node: WebVizNode):
                 else:
                     self._send_json({"ok": False, "camera_online": False, "topic": req_topic or RGB_TOPIC}, HTTPStatus.SERVICE_UNAVAILABLE)
             elif path == "/api/camera/stream":
+                import socket as _sock
+                client_ip = str(self.client_address[0] if self.client_address else "unknown")
+                if not hasattr(ros_node, "_mjpeg_lock"):
+                    ros_node._mjpeg_lock = threading.Lock()
+                    ros_node._mjpeg_seq = 0
+                    ros_node._mjpeg_active = {}
+                with ros_node._mjpeg_lock:
+                    ros_node._mjpeg_seq += 1
+                    my_tok = ros_node._mjpeg_seq
+                    prev_entry = ros_node._mjpeg_active.get(client_ip)
+                    ros_node._mjpeg_active[client_ip] = (my_tok, self.connection)
+                if prev_entry is not None:
+                    _prev_tok, prev_conn = prev_entry
+                    try:
+                        prev_conn.shutdown(_sock.SHUT_RDWR)
+                    except Exception:
+                        pass
+                    try:
+                        prev_conn.close()
+                    except Exception:
+                        pass
+                try:
+                    self.connection.setsockopt(_sock.SOL_SOCKET, _sock.SO_SNDBUF, 32768)
+                    self.connection.settimeout(2.0)
+                except Exception:
+                    pass
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
@@ -2360,8 +2596,15 @@ def make_handler(ros_node: WebVizNode):
                 try:
                     last_seq = -1
                     last_send_mono = 0.0
-                    min_interval = 0.125  # cap MJPEG stream to <= 8 FPS, only push on new lane_seq
+                    fast_interval = 0.135  # ~7.4 FPS on healthy/LAN links
+                    slow_interval = 0.40   # 2.5 FPS on congested / DERP relay links
+                    cur_interval = fast_interval
+                    fast_ok_streak = 0
                     while True:
+                        with ros_node._mjpeg_lock:
+                            cur_entry = ros_node._mjpeg_active.get(client_ip)
+                            if cur_entry is None or cur_entry[0] != my_tok:
+                                break
                         with ros_node.lane_cond:
                             if ros_node.lane_seq == last_seq:
                                 ros_node.lane_cond.wait(timeout=0.35)
@@ -2369,20 +2612,35 @@ def make_handler(ros_node: WebVizNode):
                         if cur_seq == last_seq:
                             continue
                         now_m = time.monotonic()
-                        wait_rem = min_interval - (now_m - last_send_mono)
+                        wait_rem = cur_interval - (now_m - last_send_mono)
                         if wait_rem > 0.005:
                             time.sleep(wait_rem)
                         jpg, online = ros_node.get_vox_camera_jpeg()
                         if online and jpg is not None:
+                            t_w0 = time.monotonic()
                             self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n")
                             self.wfile.write(f"Content-Length: {len(jpg)}\r\n\r\n".encode("ascii"))
                             self.wfile.write(jpg)
                             self.wfile.write(b"\r\n")
                             self.wfile.flush()
+                            t_w1 = time.monotonic()
+                            write_ms = (t_w1 - t_w0) * 1000.0
+                            if write_ms > 80.0:
+                                cur_interval = slow_interval
+                                fast_ok_streak = 0
+                            elif write_ms <= 40.0:
+                                fast_ok_streak += 1
+                                if fast_ok_streak >= 6:
+                                    cur_interval = fast_interval
                             last_seq = cur_seq
-                            last_send_mono = time.monotonic()
-                except (BrokenPipeError, ConnectionResetError):
+                            last_send_mono = t_w1
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, _sock.timeout, OSError):
                     pass
+                finally:
+                    with ros_node._mjpeg_lock:
+                        cur_entry = ros_node._mjpeg_active.get(client_ip)
+                        if cur_entry is not None and cur_entry[0] == my_tok:
+                            ros_node._mjpeg_active.pop(client_ip, None)
             elif path == "/api/params":
                 self._send_json(ros_node.get_status()["params"])
             elif path == "/api/modules":
@@ -2452,6 +2710,23 @@ def make_handler(ros_node: WebVizNode):
                 mid = (qs.get("map_id") or qs.get("map") or [""])[0]
                 res = cad_aligner.get_alignment(mid)
                 self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
+            elif path == "/api/cad/routes":
+                qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                cur_mid = ros_node._current_tl_map_id() if hasattr(ros_node, "_current_tl_map_id") else ""
+                al_res = cad_aligner.get_alignment(cur_mid) if cur_mid else {"exists": False}
+                al = al_res.get("alignment") if al_res.get("exists") else None
+                cid = (qs.get("cad_id") or [(al or {}).get("cad_id") or "default"])[0]
+                inc_pts = (qs.get("include_points") or ["0"])[0].strip() in ("1", "true", "yes")
+                res = cad_aligner.get_cad_bound_routes(cid, include_points=inc_pts)
+                if res.get("ok"):
+                    res["current_map_id"] = cur_mid
+                    res["current_map_aligned"] = bool(al is not None)
+                self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
+            elif path == "/api/cad/source_routes":
+                qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                req_mid = (qs.get("map_id") or [""])[0].strip()
+                res = cad_aligner.list_source_maps_and_routes(ros_node._routes_dir, map_id=req_mid)
+                self._send_json(res, HTTPStatus.OK)
             elif path == "/api/maps":
                 self._send_json(ros_node.list_maps())
             elif path == "/api/maps/preview":
@@ -2587,11 +2862,21 @@ def make_handler(ros_node: WebVizNode):
             elif path == "/api/route/record/start":
                 self._send_json(ros_node.start_route_record())
             elif path == "/api/route/record/stop":
-                self._send_json(ros_node.stop_route_record())
+                self._send_json(ros_node.stop_route_record(body))
+            elif path == "/api/route/select":
+                self._send_json(ros_node.select_route(body))
+            elif path == "/api/route/delete":
+                self._send_json(ros_node.delete_route(body))
             elif path == "/api/route/clear":
                 self._send_json(ros_node.clear_route())
             elif path == "/api/route/loop":
                 self._send_json(ros_node.start_route_loop(body))
+            elif path == "/api/route/special_zone/add":
+                self._send_json(ros_node.add_special_zone(body))
+            elif path == "/api/route/special_zone/delete":
+                self._send_json(ros_node.delete_special_zone(body))
+            elif path == "/api/route/special_zone/clear":
+                self._send_json(ros_node.clear_special_zones())
             elif path == "/api/nav/traffic_lights/add":
                 self._send_json(ros_node.add_traffic_light(body))
             elif path == "/api/nav/traffic_lights/delete":
@@ -2602,6 +2887,8 @@ def make_handler(ros_node: WebVizNode):
                 self._send_json(ros_node.clear_traffic_lights())
             elif path == "/api/nav/relocalize":
                 self._send_json(ros_node.trigger_relocalize(body))
+            elif path == "/api/nav/logs/clear":
+                self._send_json(ros_node.clear_event_logs())
             elif path == "/api/voice/test":
                 key = str(body.get("key", "tl_green_go")).strip()
                 force = bool(body.get("force", True))
@@ -2657,6 +2944,90 @@ def make_handler(ros_node: WebVizNode):
                 self._send_json(res, HTTPStatus.OK)
             elif path == "/api/map/cad/alignment":
                 res = cad_aligner.save_alignment(body, maps_dir=ros_node._maps_dir())
+                if res.get("ok") and isinstance(res.get("alignment"), dict):
+                    al = res["alignment"]
+                    store_cfg = cad_aligner.load_cad_bound_routes()
+                    want_auto = bool(body.get("auto_apply_routes", store_cfg.get("auto_apply", True)))
+                    if want_auto:
+                        sel_ids = body.get("selected_route_ids")
+                        if not isinstance(sel_ids, list):
+                            sel_ids = None
+                        proj = cad_aligner.project_cad_routes_to_map(
+                            map_id=str(al.get("map_id") or ""),
+                            alignment=al,
+                            routes_dir=ros_node._routes_dir,
+                            selected_ids=sel_ids,
+                        )
+                        res["projected_routes"] = proj
+                        if proj.get("ok") and int(proj.get("applied_count", 0)) > 0:
+                            cur_mid = ros_node._current_tl_map_id()
+                            if cur_mid == str(al.get("map_id") or ""):
+                                ros_node.reload_routes_for_current_map()
+                            ros_node.push_event_log(
+                                "ok",
+                                "NAV",
+                                f"CAD 拟合完成，自动投影覆盖 {proj['applied_count']} 条绑定路线到 {al.get('map_id')}: {', '.join(proj.get('route_names') or [])}",
+                            )
+                self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
+            elif path == "/api/cad/routes/bind":
+                req_rid = str(body.get("route_id") or "").strip()
+                src_mid = str(body.get("source_map_id") or body.get("map_id") or "").strip()
+                if src_mid:
+                    rt_entry, slot_idx = cad_aligner.load_route_from_map_file(src_mid, req_rid, ros_node._routes_dir)
+                    mid = src_mid
+                else:
+                    rt_entry, slot_idx, mid = ros_node.get_route_for_cad_bind(req_rid)
+                if rt_entry is None:
+                    self._send_json({"ok": False, "error": f"地图 {mid or '(未指定)'} 暂无可绑定的路线，请先选择源地图与路线"}, HTTPStatus.BAD_REQUEST)
+                    return
+                al = body.get("alignment") if isinstance(body.get("alignment"), dict) else None
+                if al is None:
+                    al_res = cad_aligner.get_alignment(mid)
+                    al = al_res.get("alignment") if al_res.get("exists") else None
+                if al is None:
+                    self._send_json({"ok": False, "error": f"地图 {mid} 尚未完成 CAD 拟合配准，无法绑定路线"}, HTTPStatus.BAD_REQUEST)
+                    return
+                cid = str(body.get("cad_id") or al.get("cad_id") or "default").strip() or "default"
+                res = cad_aligner.bind_route_to_cad(
+                    cad_id=cid,
+                    route_entry=rt_entry,
+                    alignment=al,
+                    source_map_id=mid,
+                    slot_index=slot_idx,
+                )
+                if res.get("ok"):
+                    ros_node.push_event_log(
+                        "ok",
+                        "NAV",
+                        f"已将路线「{rt_entry.get('name')}」绑定至 CAD ({cid})，共 {res.get('point_count')} 点",
+                    )
+                self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
+            elif path == "/api/cad/routes/auto_apply":
+                res = cad_aligner.set_cad_routes_auto_apply(bool(body.get("auto_apply", True)))
+                self._send_json(res, HTTPStatus.OK)
+            elif path == "/api/cad/routes/apply":
+                cur_mid = ros_node._current_tl_map_id()
+                mid = str(body.get("map_id") or cur_mid or "").strip()
+                al = body.get("alignment") if isinstance(body.get("alignment"), dict) else None
+                if al is None:
+                    al_res = cad_aligner.get_alignment(mid)
+                    al = al_res.get("alignment") if al_res.get("exists") else None
+                if al is None:
+                    self._send_json({"ok": False, "error": f"地图 {mid} 尚未完成 CAD 拟合配准，无法投影路线"}, HTTPStatus.BAD_REQUEST)
+                    return
+                res = cad_aligner.project_cad_routes_to_map(
+                    map_id=mid,
+                    alignment=al,
+                    routes_dir=ros_node._routes_dir,
+                )
+                if res.get("ok") and mid == cur_mid:
+                    res["route_snapshot"] = ros_node.reload_routes_for_current_map()
+                    if int(res.get("applied_count", 0)) > 0:
+                        ros_node.push_event_log(
+                            "ok",
+                            "NAV",
+                            f"已从 CAD ({res.get('cad_id')}) 投影覆盖 {res['applied_count']} 条路线到 {mid}: {', '.join(res.get('route_names') or [])}",
+                        )
                 self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
             elif path == "/api/map/cad/upload":
                 res = cad_aligner.save_uploaded_cad(
@@ -2794,7 +3165,7 @@ def main():
 
     rclpy.init()
     node = WebVizNode()
-    executor = MultiThreadedExecutor()
+    executor = MultiThreadedExecutor(num_threads=6)
     executor.add_node(node)
     threading.Thread(target=executor.spin, daemon=True).start()
 

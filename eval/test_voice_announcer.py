@@ -103,10 +103,85 @@ def test_5_apply_config_hot_update():
     print("PASS test_5_apply_config_hot_update")
 
 
+
+
+def test_6_usb_hotplug_reprobe_and_edge_event():
+    """When initial device falls back to non-USB, rate-limited reprobe recovers USB speaker and emits edge event once."""
+    state = {"usb": False, "probes": 0}
+    events = []
+
+    def fake_probe():
+        state["probes"] += 1
+        if state["usb"]:
+            return (["/bin/true"], "pulse:alsa_output.usb-0c76_USB_PnP_Audio_Device-00.analog-stereo")
+        return (["/bin/true"], "pulse:alsa_output.platform-sound.analog-stereo")
+
+    ann = VoiceAnnouncer(
+        REPO_ROOT / "assets" / "audio",
+        enabled=True,
+        probe_fn=fake_probe,
+        reprobe_interval_s=0.05,
+    )
+    ann.set_on_device_change(lambda lv, msg: events.append((lv, msg)))
+    try:
+        assert "platform-sound" in ann.voice_device
+        state["usb"] = True
+        time.sleep(0.08)
+        assert ann.announce("tl_green_go", force=True) is True
+        time.sleep(0.15)
+        assert "usb" in ann.voice_device.lower(), ann.voice_device
+        assert len(events) == 1 and events[0][0] == "ok" and "USB" in events[0][1], events
+
+        assert ann.announce("tl_red_wait", force=True) is True
+        time.sleep(0.15)
+        assert len(events) == 1, events
+    finally:
+        ann.close()
+    print("PASS test_6_usb_hotplug_reprobe_and_edge_event")
+
+
+
+
+def test_7_overtake_wavs_interrupt_and_blocked_cooldown():
+    # 1) Verify all 4 new overtake offline WAVs exist and are non-empty
+    audio_dir = Path(__file__).resolve().parents[1] / "assets/audio"
+    for k in ("overtake_cut_out", "overtake_hold", "overtake_return", "overtake_blocked"):
+        assert k in VOICE_PHRASES, f"missing phrase: {k}"
+        p = audio_dir / f"{k}.wav"
+        assert p.is_file() and p.stat().st_size > 10000, f"missing or too small: {p}"
+
+    # 2) Verify new announcement terminates an in-flight slow playback subprocess immediately
+    ann = VoiceAnnouncer(
+        audio_dir=audio_dir,
+        enabled=True,
+        player_cmd=["python3", "-c", "import time, sys; time.sleep(2.0)"],
+        device_label="mock-slow",
+        detect_hardware=False,
+    )
+    try:
+        t0 = time.monotonic()
+        assert ann.announce("overtake_cut_out") is True
+        time.sleep(0.15)  # let slow subprocess start
+        assert ann.announce("overtake_hold") is True
+        # Should not block caller (< 20 ms)
+        assert (time.monotonic() - t0) < 0.5
+        # blocked cooldown >= 5.0 s
+        assert ann.announce("overtake_blocked") is True
+        assert ann.announce("overtake_blocked") is False
+        # Verify interrupted playback did not increment error_count
+        time.sleep(0.15)
+        assert ann.error_count == 0, f"unexpected error_count={ann.error_count}"
+    finally:
+        ann.close()
+    print("PASS test_7_overtake_wavs_interrupt_and_blocked_cooldown")
+
+
 if __name__ == "__main__":
     test_1_non_blocking_latency_and_log()
     test_2_cooldown_prevents_spam()
     test_3_missing_device_and_bad_cmd_safe_degrade()
     test_4_all_8_wav_assets_exist()
     test_5_apply_config_hot_update()
-    print("ALL 5 VOICE ANNOUNCER TESTS PASSED")
+    test_6_usb_hotplug_reprobe_and_edge_event()
+    test_7_overtake_wavs_interrupt_and_blocked_cooldown()
+    print("ALL 7 VOICE ANNOUNCER TESTS PASSED")

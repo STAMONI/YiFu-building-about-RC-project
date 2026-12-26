@@ -234,13 +234,14 @@ def test_9_radar_obstacle_overrides_green_and_loop_rearm():
     with tempfile.TemporaryDirectory() as td:
         h = _Harness(Path(td))
         h.nav_state["cfg"]["obs_enabled"] = True
+        h.nav_state["cfg"]["obs_auto_resume"] = False
         h.nav_state["cfg"]["obs_debounce_frames"] = 1
         h.nav_state["cfg"]["obs_min_points"] = 3
         res = h.add_traffic_light({"x": 2.0, "y": 0.0, "approach_yaw": 0.0})
         tl_id = res["item"]["id"]
         h.update_traffic_light_detection({"state": "GREEN", "raw_state": "GREEN", "streak": 5, "area": 150, "ts": time.time()})
         h.pose = {"available": True, "x": 1.45, "y": 0.0, "yaw": 0.0}
-        h.scan_points = [(0.30, -0.02), (0.30, 0.0), (0.30, 0.02), (0.31, 0.01)]
+        h.scan_points = [(0.60, -0.02), (0.60, 0.0), (0.60, 0.02), (0.61, 0.01)]
         h.last_scan_ts = time.monotonic()
         h.nav_state["active"] = True
         h.nav_state["state"] = "NAVIGATING"

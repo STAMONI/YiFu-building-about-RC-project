@@ -125,7 +125,13 @@
           <span>速度 <b id="v-cmd">0.00 / 0.00</b></span>
           <span>偏移 <b id="v-off">0 px</b></span>
         </div>
-        <div class="hud-br">
+        <div class="hud-br" style="flex-wrap:wrap;justify-content:flex-end;gap:4px;">
+          <button class="btn" onclick="rotateMapView(-15)" title="视角左转 15°">⟲ -15°</button>
+          <label style="display:inline-flex;align-items:center;gap:2px;background:rgba(255,255,255,0.92);border:1px solid #cbd5e1;border-radius:6px;padding:1px 5px;font-size:11.5px;color:#0f172a;" title="输入 -180 ~ 180 任意视角旋转度数（纯前端视图旋转，不改地图数据）">
+            <input id="map-rot-input" type="number" min="-180" max="180" step="1" value="0" style="width:44px;border:none;outline:none;font-size:11.5px;font-weight:700;text-align:right;background:transparent;" />°
+          </label>
+          <button class="btn" onclick="rotateMapView(15)" title="视角右转 15°">⟳ +15°</button>
+          <button class="btn" onclick="setMapViewRotDeg(0)" title="视角回正至 0°">0° 重置</button>
           <button class="btn" onclick="zoomMap(1.2)">＋</button>
           <button class="btn" onclick="zoomMap(0.82)">－</button>
           <button class="btn" id="reset-view">重置视图</button>
@@ -145,9 +151,12 @@
         </div>
         <div class="nav-row">
           <strong>展示路线</strong>
+          <select id="route-select" style="font-size:12px;padding:3px 6px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-weight:600;max-width:170px;" title="切换当前地图已保存的多条路线">
+            <option value="">暂无路线</option>
+          </select>
           <button type="button" class="btn" id="route-record">开始采集</button>
           <button type="button" class="btn" id="route-save" disabled>结束并保存</button>
-          <button type="button" class="btn" id="route-clear">清除路线</button>
+          <button type="button" class="btn" id="route-clear" title="删除当前选中的路线">删除当前路线</button>
           <button type="button" class="btn" id="route-oneway" disabled style="border-color:#059669;color:#047857;font-weight:600;">单程行驶</button>
           <button type="button" class="btn primary" id="route-loop" disabled>循环巡航</button>
           <button type="button" class="btn" id="route-stop" style="border-color:#dc2626;color:#b91c1c;font-weight:700;" disabled>■ 停止循环</button>
@@ -161,6 +170,22 @@
           <span id="nav-tl-badge" class="badge" style="background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;font-size:11.5px;">🚦 CSI: 无灯 · 已标注 0 个路口（直行/左转看灯 · 右转豁免）</span>
         </div>
         <div id="nav-tl-list" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;padding:4px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11.5px;"></div>
+        <div class="nav-row" style="font-size:12px;">
+          <strong>急弯左打满</strong>
+          <button type="button" class="btn" id="nav-add-sz" aria-pressed="false" style="border-color:#9333ea;color:#7e22ce;font-weight:600;" title="在地图上先点起点（触发左打满），再点终点（恢复正常循迹）">↰ 标注左打满区间</button>
+          <button type="button" class="btn" id="nav-undo-sz" disabled title="撤销最近标注的一条强制左打满区间">↩️ 撤销区间</button>
+          <button type="button" class="btn" id="nav-clear-sz" disabled style="border-color:#dc2626;color:#b91c1c;" title="清空当前路线已标注的所有强制左打满区间">🗑️ 清空区间</button>
+          <span id="nav-sz-badge" class="badge" style="background:#f5f3ff;color:#6b21a8;border:1px solid #d8b4fe;font-size:11.5px;">↰ 当前路线已标注 0 个强制左打满区间</span>
+        </div>
+        <div id="nav-sz-list" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;padding:4px 8px;background:#faf5ff;border:1px solid #e9d5ff;border-radius:6px;font-size:11.5px;"></div>
+        <div class="nav-row" style="font-size:12px;">
+          <strong>路线2特殊点</strong>
+          <button type="button" class="btn" id="nav-pick-r2-ov" aria-pressed="false" style="border-color:#ea580c;color:#c2410c;font-weight:600;" title="点击后在地图上点选路线 2 的超车播报位置（自动吸附至最近弧长并保存）">🔊 地图点选: 超车播报点</button>
+          <button type="button" class="btn" id="nav-clear-r2-ov" title="清除超车播报点">✕</button>
+          <button type="button" class="btn" id="nav-pick-r2-stop" aria-pressed="false" style="border-color:#dc2626;color:#b91c1c;font-weight:600;" title="点击后在地图上点选路线 2 的停车 10s 位置（自动吸附至最近弧长并保存）">🛑 地图点选: 停车10s点</button>
+          <button type="button" class="btn" id="nav-clear-r2-stop" title="清除停车 10s 点">✕</button>
+          <span id="nav-r2-badge" class="badge" style="background:#fff7ed;color:#9a3412;border:1px solid #fed7aa;font-size:11.5px;">📍 路线2特殊点: 超车播报 未设置 · 停车10s 未设置</span>
+        </div>
         <div class="nav-row" style="font-size:12px;background:#f8fafc;padding:5px 8px;border-radius:6px;border:1px solid #e2e8f0;">
           <strong>循迹调参</strong>
           <label>速度 <input id="nav-cfg-vx" type="range" min="150" max="300" step="10" value="180" style="width:68px;vertical-align:middle;" oninput="document.getElementById('nav-cfg-vx-v').textContent=this.value" onchange="syncNavTuning()" /> <b class="mono" id="nav-cfg-vx-v">180</b></label>
@@ -289,58 +314,27 @@
           <span id="v-vid-fps">FPS: --</span>
         </div>
       </div>
-      <div class="mcam-grid" id="multi-cam-grid">
-        <div class="mcam-tile" data-topic="/camera/color/image_raw">
-          <div class="mcam-head">
-            <div>
-              <div class="mcam-title">① Orbbec 深度相机 · 彩色主视角 <span class="mcam-bbox-tag" id="mcam-bbox-rgb" style="display:none;">🎯 VLM 叠框源</span></div>
-              <div class="mcam-sub">慢脑 VLM 3D 语义识别主源（实时叠加 BBox 与中心测距准星） · <code>/camera/color/image_raw</code></div>
-            </div>
-            <span class="badge mcam-st" id="mcam-st-rgb">○ 未启动</span>
+      <div id="nav-event-log-panel" style="margin:10px 0 8px;border:1px solid #1e293b;border-radius:10px;background:#0f172a;color:#e2e8f0;overflow:hidden;">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:7px 10px;background:#1e293b;border-bottom:1px solid #334155;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span style="font-weight:700;font-size:12.5px;color:#f8fafc;">📋 实时巡航与事件日志</span>
+            <span id="evlog-count" style="font-size:11px;color:#94a3b8;">0 条</span>
           </div>
-          <div class="mcam-body">
-            <img id="mcam-img-rgb" alt="Orbbec RGB" style="display:none;" />
-            <div class="mcam-offline" id="mcam-off-rgb">深度相机未启动 — 请开启顶部「深度摄像头」滑动开关（/camera/color/image_raw）</div>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+            <div id="evlog-filters" style="display:inline-flex;gap:3px;">
+              <button type="button" class="log-btn evlog-flt active" data-flt="all" onclick="setNavLogFilter('all')" style="font-size:11px;padding:2px 7px;background:#334155;color:#f8fafc;border-color:#475569;">全部</button>
+              <button type="button" class="log-btn evlog-flt" data-flt="tl" onclick="setNavLogFilter('tl')" style="font-size:11px;padding:2px 7px;">红绿灯</button>
+              <button type="button" class="log-btn evlog-flt" data-flt="obs" onclick="setNavLogFilter('obs')" style="font-size:11px;padding:2px 7px;">避障</button>
+              <button type="button" class="log-btn evlog-flt" data-flt="err" onclick="setNavLogFilter('err')" style="font-size:11px;padding:2px 7px;">报错</button>
+            </div>
+            <label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:#cbd5e1;cursor:pointer;margin-left:4px;">
+              <input type="checkbox" id="evlog-autoscroll" checked /> 自动滚动
+            </label>
+            <button type="button" class="log-btn" onclick="clearNavEventLogs()" style="font-size:11px;padding:2px 8px;color:#fca5a5;border-color:#7f1d1d;background:#450a0a;">清空</button>
           </div>
         </div>
-        <div class="mcam-tile" data-topic="/camera/depth/image_raw">
-          <div class="mcam-head">
-            <div>
-              <div class="mcam-title">② Orbbec 深度相机 · 距离热力图</div>
-              <div class="mcam-sub">近暖远冷 3D 测距视图（用于障碍物距离采样） · <code>/camera/depth/image_raw</code></div>
-            </div>
-            <span class="badge mcam-st" id="mcam-st-depth">○ 未启动</span>
-          </div>
-          <div class="mcam-body">
-            <img id="mcam-img-depth" alt="Orbbec Depth Heatmap" style="display:none;" />
-            <div class="mcam-offline" id="mcam-off-depth">深度相机未启动 — 请开启顶部「深度摄像头」滑动开关（/camera/depth/image_raw）</div>
-          </div>
-        </div>
-        <div class="mcam-tile" data-topic="/csi_camera/image_raw">
-          <div class="mcam-head">
-            <div>
-              <div class="mcam-title">③ CSI 广角相机 · 原始前视画面 <span class="mcam-bbox-tag warn" id="mcam-bbox-csi" style="display:none;">⚠ 慢脑热备叠框中</span></div>
-              <div class="mcam-sub">地面前视原图（深度相机离线时自动接管慢脑热备） · <code>/csi_camera/image_raw</code></div>
-            </div>
-            <span class="badge mcam-st" id="mcam-st-csi">○ 未启动</span>
-          </div>
-          <div class="mcam-body">
-            <img id="mcam-img-csi" alt="CSI Raw" style="display:none;" />
-            <div class="mcam-offline" id="mcam-off-csi">CSI 摄像头未启动 — 请开启顶部「CSI 摄像头」滑动开关（/csi_camera/image_raw）</div>
-          </div>
-        </div>
-        <div class="mcam-tile" data-topic="/lane_detect/image_debug">
-          <div class="mcam-head">
-            <div>
-              <div class="mcam-title">④ CSI 车道线识别 · 鸟瞰调试分屏</div>
-              <div class="mcam-sub">左：原图反投影车道区 | 右：IPM 鸟瞰滑窗拟合曲线 · <code>/lane_detect/image_debug</code></div>
-            </div>
-            <span class="badge mcam-st" id="mcam-st-lane">○ 未启动</span>
-          </div>
-          <div class="mcam-body">
-            <img id="mcam-img-lane" alt="CSI Lane Debug" style="display:none;" />
-            <div class="mcam-offline" id="mcam-off-lane">CSI 车道识别未启动 — 请开启顶部「CSI 摄像头」滑动开关（/lane_detect/image_debug）</div>
-          </div>
+        <div id="nav-event-log-list" style="height:220px;overflow-y:auto;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:11.5px;line-height:1.55;">
+          <div style="color:#64748b;">等待巡航、红绿灯、避障或语音事件...</div>
         </div>
       </div>
       <div class="vox-lat-bar">
@@ -683,12 +677,12 @@
   </section>
 </main>
 
-  <script src="/static/js/app.js?v=1217c"></script>
-  <script src="/static/js/safety_guard.js?v=1217c"></script>
-  <script src="/static/js/panel_vision.js?v=1217c"></script>
-  <script src="/static/js/device_switches.js?v=1217c"></script>
-  <script src="/static/js/panel_lidar_map.js?v=1217c"></script>
-  <script src="/static/js/panel_nav_route.js?v=1217c"></script>
+  <script src="/static/js/app.js?v=1223a"></script>
+  <script src="/static/js/safety_guard.js?v=1223a"></script>
+  <script src="/static/js/panel_vision.js?v=1223a"></script>
+  <script src="/static/js/device_switches.js?v=1223a"></script>
+  <script src="/static/js/panel_lidar_map.js?v=1226c"></script>
+  <script src="/static/js/panel_nav_route.js?v=1226c"></script>
   <script>
 async function restartMapping() {
   if (!confirm('确认清空当前地图并从零重新建图吗？')) return;
@@ -753,16 +747,27 @@ async function restartMapping() {
               <span><input type="checkbox" id="t-obs_enabled" /> 启用前向雷达避障</span>
               <span style="font-weight:400;color:#64748b;font-size:11px;">滤除单飞点，防误停</span>
             </label>
-            <div class="tune-row" data-key="stop_dist_m" data-min="0.15" data-max="1.50" data-step="0.01" data-label="避障停车距离 (m)" data-hint="小于此距离触发避障"></div>
-            <div class="tune-row" data-key="obs_min_range_m" data-min="0.00" data-max="0.25" data-step="0.01" data-label="车身盲区过滤 (m)" data-hint="滤除贴近车头/支架自反光"></div>
-            <div class="tune-row" data-key="obs_half_angle_deg" data-min="15" data-max="50" data-step="1" data-label="前向扇区半角 (°)" data-hint="仅检测车头 ±此角度内"></div>
+            <div class="tune-row" data-key="obs_stop_dist_m" data-min="0.15" data-max="1.50" data-step="0.01" data-label="车头停障距离 (m)" data-hint="扣除前悬后车头净空≤此值刹停"></div>
+            <div class="tune-row" data-key="obs_lat_margin_m" data-min="0.02" data-max="0.30" data-step="0.01" data-label="车侧安全余量 (m)" data-hint="矩形保护半宽=车宽/2+此余量"></div>
+            <div class="tune-row" data-key="obs_min_range_m" data-min="0.00" data-max="0.25" data-step="0.01" data-label="车身盲区过滤 (m)" data-hint="滤除贴近雷达/支架自反光"></div>
             <div class="tune-row" data-key="obs_min_points" data-min="1" data-max="10" data-step="1" data-label="最小命中点数" data-hint="建议 ≥3 过滤偶发单飞点"></div>
             <div class="tune-row" data-key="obs_debounce_frames" data-min="1" data-max="8" data-step="1" data-label="连续触发帧数" data-hint="10Hz 下 3 帧 = 0.3s"></div>
             <label style="display:flex;align-items:center;justify-content:space-between;font-weight:600;">
               <span><input type="checkbox" id="t-obs_auto_resume" /> 避障暂停+清空自动恢复</span>
-              <span style="font-weight:400;color:#64748b;font-size:11px;">默认关；+10cm 迟滞3帧恢复</span>
+              <span style="font-weight:400;color:#64748b;font-size:11px;">默认开；+15cm 迟滞3帧恢复</span>
             </label>
-            <div class="tune-row" data-key="obs_pause_timeout_s" data-min="2.0" data-max="30.0" data-step="0.5" data-label="暂停转永久停超时 (s)" data-hint="持续阻塞超时后彻底停机"></div>
+            <label style="display:flex;align-items:center;justify-content:space-between;font-weight:600;">
+              <span><input type="checkbox" id="t-obs_ignore_static_wall" /> 忽略静态地图墙体点</span>
+              <span style="font-weight:400;color:#64748b;font-size:11px;">贴墙行驶不误停，仅拦动态障碍</span>
+            </label>
+            <label style="display:flex;align-items:center;justify-content:space-between;font-weight:600;">
+              <span><input type="checkbox" id="t-obs_detour_enabled" /> 启用遇障平滑局部绕行</span>
+              <span style="font-weight:400;color:#64748b;font-size:11px;">OBSTACLE_DETOUR 自动借道回轨</span>
+            </label>
+            <div class="tune-row" data-key="obs_detour_wait_s" data-min="0.5" data-max="10.0" data-step="0.5" data-label="临停转绕行等待 (s)" data-hint="临停满此时长未清则尝试借道"></div>
+            <div class="tune-row" data-key="obs_detour_offset_m" data-min="0.20" data-max="1.00" data-step="0.05" data-label="借道横向偏移 (m)" data-hint="沿参考线法向平滑偏移距离"></div>
+            <div class="tune-row" data-key="obs_detour_vx_scale" data-min="0.40" data-max="1.00" data-step="0.05" data-label="绕行降速比例" data-hint="绕行期间线速度缩放系数"></div>
+            <div class="tune-row" data-key="obs_pause_timeout_s" data-min="2.0" data-max="30.0" data-step="0.5" data-label="暂停转永久停超时 (s)" data-hint="两侧均堵死超时后彻底停机"></div>
             <div class="tune-row" data-key="scan_timeout_s" data-min="0.5" data-max="3.0" data-step="0.1" data-label="雷达断流超时 (s)" data-hint="超过此时长无 /scan 即停"></div>
             <hr style="border:none;border-top:1px solid #e2e8f0;margin:2px 0;" />
             <label style="display:flex;align-items:center;justify-content:space-between;font-weight:600;">
@@ -784,6 +789,8 @@ async function restartMapping() {
             <div class="tune-row" data-key="kd" data-min="0.0" data-max="1.0" data-step="0.01" data-label="转向微分 Kd" data-hint="抑制摆动震荡，过大舵机会抖"></div>
             <div class="tune-row" data-key="lookahead_m" data-min="0.24" data-max="1.00" data-step="0.02" data-label="前瞻距离 lookahead (m)" data-hint="调大更顺滑，过大会切内弯"></div>
             <div class="tune-row" data-key="max_vx" data-min="150" data-max="300" data-step="10" data-label="基础最大速度 max_vx" data-hint="电机死区下限 150，建议先低速"></div>
+            <div class="tune-row" data-key="turn_vx" data-min="150" data-max="260" data-step="5" data-label="过弯线速度 turn_vx" data-hint="调高过弯更快，过大易甩尾（不超 max_vx）"></div>
+            <div class="tune-row" data-key="max_wz" data-min="0.40" data-max="2.50" data-step="0.05" data-label="最大转弯角速度 max_wz (rad/s)" data-hint="控制过弯打舵响应速度，过大易甩尾"></div>
             <div class="tune-row" data-key="max_steer" data-min="150" data-max="1500" data-step="25" data-label="最大打角幅值 max_steer" data-hint="限制舵机最大左右转角"></div>
             <div class="tune-row" data-key="corner_slow_20" data-min="0.50" data-max="1.00" data-step="0.05" data-label="中弯减速比 (≥20°)" data-hint="入弯前预降速比例"></div>
             <div class="tune-row" data-key="corner_slow_35" data-min="0.35" data-max="1.00" data-step="0.05" data-label="急弯减速比 (≥35°)" data-hint="急弯预降速比例"></div>
@@ -813,6 +820,42 @@ async function restartMapping() {
                 <div class="tune-row" data-key="tl_min_area" data-min="8" data-max="500" data-step="5" data-label="最小灯珠像素面积" data-hint="调大可滤除远处小光点"></div>
                 <div class="tune-row" data-key="tl_debounce_frames" data-min="1" data-max="8" data-step="1" data-label="红绿灯消抖帧数" data-hint="连续 N 帧一致才切换灯色"></div>
                 <div style="margin-top:6px;border-top:1px dashed #cbd5e1;padding-top:6px;"><div style="font-size:11.5px;font-weight:600;margin-bottom:4px;">当前地图已标注红绿灯列表</div><div id="tune-tl-list" style="display:flex;flex-direction:column;gap:4px;font-size:11.5px;">暂无标注</div></div>
+              </div>
+            </details>
+            <details open style="margin-top:6px;border-top:1px dashed #cbd5e1;padding-top:6px;">
+              <summary style="cursor:pointer;font-size:12px;font-weight:600;color:#15803d;">🚗 超车参数（RGB-D 前车探测 + 三段式左借道）</summary>
+              <div style="margin-top:6px;display:flex;flex-direction:column;gap:7px;">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:12px;align-items:center;">
+                  <label style="cursor:pointer;"><input type="checkbox" id="t-overtake_enabled" checked /> 启用前车 RGB-D 左借道超车</label>
+                  <label style="cursor:pointer;"><input type="checkbox" id="t-overtake_voice_enabled" checked /> 超车本机语音播报</label>
+                </div>
+                <div class="tune-row" data-key="overtake_trigger_dist_m" data-min="0.80" data-max="2.00" data-step="0.05" data-label="超车触发距离 (m)" data-hint="前车距离 ≤ 此值时立即左切（调大更早变道）"></div>
+                <div class="tune-row" data-key="overtake_max_dist_m" data-min="1.20" data-max="2.50" data-step="0.05" data-label="有效探测上限 (m)" data-hint="超过此距离的深度目标不触发超车"></div>
+                <div class="tune-row" data-key="overtake_min_dist_m" data-min="0.40" data-max="1.00" data-step="0.05" data-label="有效探测下限 (m)" data-hint="Astra Pro 近距盲区下限（近处由雷达停障兜底）"></div>
+                <div class="tune-row" data-key="overtake_debounce_frames" data-min="1" data-max="6" data-step="1" data-label="确认去抖帧数" data-hint="连续 N 帧检出前车才触发（2 更快，3 更稳）"></div>
+                <div class="tune-row" data-key="overtake_extra_offset_m" data-min="0.00" data-max="0.60" data-step="0.05" data-label="左借道额外偏移 (m)" data-hint="在绕行偏移基础上再向左多让出的宽度"></div>
+                <div class="tune-row" data-key="overtake_hold_dist_m" data-min="0.20" data-max="6.00" data-step="0.10" data-label="相邻车道直行距离 (m)" data-hint="纯按里程在左车道保持直行（已取消时间兜底）"></div>
+                <div class="tune-row" data-key="overtake_zone_start_m" data-min="0.0" data-max="50.0" data-step="0.2" data-label="大直道超车区起点 s (m)" data-hint="起止均为 0 时自动识别路线最长连续大直道"></div>
+                <div class="tune-row" data-key="overtake_zone_end_m" data-min="0.0" data-max="50.0" data-step="0.2" data-label="大直道超车区终点 s (m)" data-hint="支持闭环跨 0m 区间；非大直道不检测不超车"></div>
+              </div>
+            </details>
+            <details open style="margin-top:6px;border-top:1px dashed #cbd5e1;padding-top:6px;">
+              <summary style="cursor:pointer;font-size:12px;font-weight:600;color:#7c3aed;">📍 路线 2 特殊点（定点超车播报 + 站点停车续行）</summary>
+              <div style="margin-top:6px;display:flex;flex-direction:column;gap:7px;">
+                <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;align-items:center;">
+                  <label style="cursor:pointer;"><input type="checkbox" id="t-r2_special_enabled" checked /> 启用路线 2 特殊点任务（不影响路线 1）</label>
+                  <label style="cursor:pointer;"><input type="checkbox" id="t-r2_start_voice_enabled" checked /> 启动原地等待并播报</label>
+                  <button type="button" class="btn" id="tune-pick-r2-ov" style="padding:2px 8px;font-size:11.5px;border-color:#ea580c;color:#c2410c;font-weight:600;">🔊 在地图上点选: 超车播报点</button>
+                  <button type="button" class="btn" id="tune-clear-r2-ov" style="padding:2px 6px;font-size:11.5px;">清除</button>
+                  <button type="button" class="btn" id="tune-pick-r2-stop" style="padding:2px 8px;font-size:11.5px;border-color:#dc2626;color:#b91c1c;font-weight:600;">🛑 在地图上点选: 停车10s点</button>
+                  <button type="button" class="btn" id="tune-clear-r2-stop" style="padding:2px 6px;font-size:11.5px;">清除</button>
+                </div>
+                <div id="tune-r2-summary" style="font-size:11.5px;color:#64748b;">当前生效：超车播报 未设置 · 停车10s 未设置</div>
+                <div class="tune-row" data-key="r2_overtake_voice_s_m" data-min="0.0" data-max="50.0" data-step="0.2" data-label="定点超车播报弧长 s (m)" data-hint="路线 2 经过此弧长 ±0.35m 停车播报超车语音（0=关闭）"></div>
+                <div class="tune-row" data-key="r2_overtake_wait_s" data-min="0.0" data-max="10.0" data-step="0.5" data-label="超车播报停顿时长 (s)" data-hint="到达超车播报点后原地停顿秒数，再恢复行驶（默认 2.0s）"></div>
+                <div class="tune-row" data-key="r2_stop_s_m" data-min="0.0" data-max="50.0" data-step="0.2" data-label="站点停车点弧长 s (m)" data-hint="路线 2 到达此弧长 ±0.35m 停车播报并等待续行（0=关闭）"></div>
+                <div class="tune-row" data-key="r2_stop_wait_s" data-min="1.0" data-max="60.0" data-step="1.0" data-label="站点停车等待时长 (s)" data-hint="到达播报「已到达目的地」，满时长播报「开启自动巡航，继续出发」"></div>
+                <div class="tune-row" data-key="r2_start_voice_delay_s" data-min="0.0" data-max="60.0" data-step="0.5" data-label="启动原地等待 & 延迟播报 (s)" data-hint="路线 2 开启自动巡航后先原地停车等待此秒数，再播报「开启自动巡航」出发（默认 7.0s，0=立即出发）"></div>
               </div>
             </details>
             <details style="margin-top:6px;border-top:1px dashed #cbd5e1;padding-top:6px;">

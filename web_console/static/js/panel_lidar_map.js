@@ -4,6 +4,55 @@ let _lidarLive = true;
 let _lidarTimer = null;
 let _lidarData = { online: false, hz: 0, min_dist_m: null, points: [] };
 function zoomMap(factor) { view.scale = Math.max(10, Math.min(260, view.scale * factor)); }
+
+// Pure frontend map view rotation (does NOT touch backend map/localization data)
+let _mapRotDeg = 0;
+let _mapRotLoadedFor = '';
+function _normMapRotDeg(deg) {
+  let d = Number(deg);
+  if (!Number.isFinite(d)) d = 0;
+  d = ((d + 180) % 360 + 360) % 360 - 180;
+  return Math.round(d * 10) / 10;
+}
+function _currentMapRotKey() {
+  const mid = (typeof navPanel !== 'undefined' && navPanel.route && navPanel.route.map_id)
+    || (typeof latest !== 'undefined' && latest && latest.map && latest.map.name)
+    || 'global';
+  return 'voxguard_map_rot_' + String(mid || 'global');
+}
+function getMapViewRotRad() { return (_mapRotDeg * Math.PI) / 180; }
+function setMapViewRotDeg(deg, persist = true) {
+  _mapRotDeg = _normMapRotDeg(deg);
+  const inp = document.getElementById('map-rot-input');
+  if (inp && document.activeElement !== inp) inp.value = String(_mapRotDeg);
+  else if (inp && !persist) inp.value = String(_mapRotDeg);
+  if (persist) {
+    try {
+      localStorage.setItem(_currentMapRotKey(), String(_mapRotDeg));
+      localStorage.setItem('voxguard_map_rot_global', String(_mapRotDeg));
+    } catch (_) {}
+  }
+}
+function rotateMapView(deltaDeg) { setMapViewRotDeg(_mapRotDeg + Number(deltaDeg || 0), true); }
+function _syncSavedMapRot() {
+  const k = _currentMapRotKey();
+  if (k === _mapRotLoadedFor) return;
+  _mapRotLoadedFor = k;
+  try {
+    const v = localStorage.getItem(k) ?? localStorage.getItem('voxguard_map_rot_global');
+    if (v !== null && v !== '') setMapViewRotDeg(Number(v), false);
+  } catch (_) {}
+}
+(function _initMapRotInput() {
+  const inp = document.getElementById('map-rot-input');
+  if (inp) {
+    inp.addEventListener('change', () => setMapViewRotDeg(inp.value, true));
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { setMapViewRotDeg(inp.value, true); inp.blur(); }
+    });
+  }
+  _syncSavedMapRot();
+})();
 function resize() {
   const r = canvas.parentElement.getBoundingClientRect();
   canvas.width = Math.max(300, Math.floor(r.width));
@@ -29,13 +78,39 @@ document.getElementById('reset-view').onclick = () => {
 canvas.addEventListener('wheel', (e) => { e.preventDefault(); zoomMap(e.deltaY < 0 ? 1.15 : 0.87); });
 canvas.addEventListener('mousedown', (e) => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
 window.addEventListener('mouseup', () => { dragging = false; });
-window.addEventListener('mousemove', (e) => { if (!dragging) return; view.ox += e.clientX - lastX; view.oy += e.clientY - lastY; lastX = e.clientX; lastY = e.clientY; });
+window.addEventListener('mousemove', (e) => {
+  if (!dragging) return;
+  const ddx = e.clientX - lastX, ddy = e.clientY - lastY;
+  const th = getMapViewRotRad();
+  const c = Math.cos(th), s = Math.sin(th);
+  view.ox += ddx * c + ddy * s;
+  view.oy += -ddx * s + ddy * c;
+  lastX = e.clientX; lastY = e.clientY;
+});
 
 function w2s(wx, wy) { return [canvas.width / 2 + view.ox + wx * view.scale, canvas.height / 2 + view.oy - wy * view.scale]; }
+function s2w(sx, sy) {
+  const cx = canvas.width / 2, cy = canvas.height / 2;
+  const th = getMapViewRotRad();
+  const c = Math.cos(th), s = Math.sin(th);
+  const dx = sx - cx, dy = sy - cy;
+  const ux = cx + dx * c + dy * s;
+  const uy = cy - dx * s + dy * c;
+  return [(ux - cx - view.ox) / view.scale, (cy + view.oy - uy) / view.scale];
+}
 
 function draw() {
+  _syncSavedMapRot();
   // Light engineering blueprint canvas background
   ctx.fillStyle = '#e2e8f0'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const _rotRad = getMapViewRotRad();
+  const _rcx = canvas.width / 2, _rcy = canvas.height / 2;
+  ctx.save();
+  if (_rotRad !== 0) {
+    ctx.translate(_rcx, _rcy);
+    ctx.rotate(_rotRad);
+    ctx.translate(-_rcx, -_rcy);
+  }
   const step = view.scale;
   if (step >= 12) {
     ctx.strokeStyle = 'rgba(100,116,139,0.22)'; ctx.beginPath();
@@ -172,10 +247,18 @@ function draw() {
   // 正前方文字标签（保持水平正向可读）
   const fx = rx + Math.cos(-pyaw) * (rayLen + 22);
   const fy = ry + Math.sin(-pyaw) * (rayLen + 22);
+  ctx.save();
+  if (_rotRad !== 0) {
+    ctx.translate(fx, fy);
+    ctx.rotate(-_rotRad);
+    ctx.translate(-fx, -fy);
+  }
   ctx.font = '700 11px sans-serif';
   ctx.fillStyle = '#c2410c';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText('正前', fx, fy);
+  ctx.restore();
+  ctx.restore(); // end pure frontend map view rotation
 
   // 右上角实时航向罗盘 HUD
   const cx = canvas.width - 42, cy = 42, cr = 26;

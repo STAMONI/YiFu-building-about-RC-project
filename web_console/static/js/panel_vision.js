@@ -213,6 +213,7 @@ let _mcamTimer = null;
 
 window.syncMultiCamFeeds = function syncMultiCamFeeds(feeds, slowTopic) {
   if (!feeds || typeof feeds !== 'object') return;
+  if (!document.getElementById('multi-cam-grid')) return;
   _mcamOnlineMap = feeds;
   for (const s of _MCAM_SLOTS) {
     const on = Boolean(feeds[s.topic]);
@@ -236,6 +237,7 @@ window.syncMultiCamFeeds = function syncMultiCamFeeds(feeds, slowTopic) {
 };
 
 function _refreshMultiCamImages() {
+  if (!document.getElementById('multi-cam-grid')) return;
   if (!document.hidden) {
     const ts = Date.now();
     for (const s of _MCAM_SLOTS) {

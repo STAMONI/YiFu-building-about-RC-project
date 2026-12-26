@@ -150,7 +150,31 @@
       </div>
 
       <div class="box">
-        <h3>3. 确认保存对齐</h3>
+        <h3>3. CAD 路线绑定 &amp; 映射</h3>
+        <div style="display:flex;flex-direction:column;gap:6px;font-size:12px;">
+          <div class="row">
+            <span style="min-width:46px;color:#475569;">源地图</span>
+            <select id="sel-src-map" style="flex:1;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;background:#fff;"></select>
+          </div>
+          <div class="row">
+            <span style="min-width:46px;color:#475569;">源路线</span>
+            <select id="sel-src-route" style="flex:1;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;background:#fff;"></select>
+            <button class="btn accent sm" id="btn-bind-cad-route" onclick="bindSelectedSourceRoute()">🔗 绑定到 CAD</button>
+          </div>
+          <div id="cad-route-msg" style="font-size:11.5px;color:#0369a1;"></div>
+          <div style="font-size:11.5px;font-weight:600;color:#334155;margin-top:2px;">当前 CAD 已绑定路线（勾选后将在画布虚线预览并映射）：</div>
+          <div id="bound-routes-list" style="display:flex;flex-direction:column;gap:5px;">
+            <div style="font-size:11.5px;color:#64748b;">暂无已绑定路线</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="box">
+        <h3>4. 确认保存对齐</h3>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-bottom:8px;cursor:pointer;color:#0f172a;">
+          <input type="checkbox" id="chk-apply-cad-routes" checked />
+          <span>保存拟合时将已勾选的 CAD 路线映射到当前地图</span>
+        </label>
         <div class="row">
           <button class="btn primary" id="btn-save-align" style="flex:1;" onclick="confirmSaveAlignment()">✅ 确认并保存对齐</button>
           <button class="btn" onclick="window.location.href='/'">跳过（返回主页）</button>
@@ -181,6 +205,6 @@
     </aside>
   </div>
 
-  <script src="/static/js/cad_fit.js"></script>
+  <script src="/static/js/cad_fit.js?v=1226b"></script>
 </body>
 </html>

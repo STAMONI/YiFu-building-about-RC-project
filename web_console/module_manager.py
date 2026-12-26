@@ -219,6 +219,27 @@ class ModuleManager:
     def _is_fusion_running(self) -> bool:
         return bool(self._find_pids(["astra_camera_node", "fusion_rtabmap.launch.py", "start_fusion_mapping.sh", "fusion_slam.launch.py", "start_fusion_slam.sh", "stable_mapping.launch.py", "start_stable_mapping.sh"]))
 
+    @staticmethod
+    def _has_usb_vid_pid(vid: str, pid: str) -> bool:
+        vid_l, pid_l = vid.lower(), pid.lower()
+        base = "/sys/bus/usb/devices"
+        try:
+            for dev in os.listdir(base):
+                vp = os.path.join(base, dev, "idVendor")
+                pp = os.path.join(base, dev, "idProduct")
+                if not (os.path.isfile(vp) and os.path.isfile(pp)):
+                    continue
+                try:
+                    v = open(vp, "r", encoding="utf-8", errors="ignore").read().strip().lower()
+                    q = open(pp, "r", encoding="utf-8", errors="ignore").read().strip().lower()
+                    if v == vid_l and q == pid_l:
+                        return True
+                except OSError:
+                    continue
+        except OSError:
+            return False
+        return False
+
     def preflight_check(self, name: str) -> tuple[str, str]:
         if name == "slam":
             if not os.path.exists(LD06_PORT):
@@ -226,8 +247,7 @@ class ModuleManager:
             if not os.access(LD06_PORT, os.R_OK):
                 return "error", f"LD06 串口无读取权限：{LD06_PORT}"
             if self.slam_mode == "rgbd_fusion":
-                r_d = subprocess.run(["lsusb", "-d", "2bc5:0403"], capture_output=True, text=True)
-                if r_d.returncode != 0:
+                if not self._has_usb_vid_pid("2bc5", "0403"):
                     return "error", "融合建图需要 Astra Pro 深度相机 (2bc5:0403)，当前未检测到"
             return "ok", ""
         if name == "vision_csi":
@@ -236,9 +256,7 @@ class ModuleManager:
         if name == "vision_orbbec":
             if self._is_fusion_running():
                 return "ok", ""
-            r_ob1 = subprocess.run(["lsusb", "-d", "2bc5:0403"], capture_output=True, text=True)
-            r_ob2 = subprocess.run(["lsusb", "-d", "2bc5:0501"], capture_output=True, text=True)
-            if r_ob1.returncode == 0 or r_ob2.returncode == 0:
+            if self._has_usb_vid_pid("2bc5", "0403") or self._has_usb_vid_pid("2bc5", "0501"):
                 return "ok", ""
             usb_cam = find_usb_camera_dev()
             if not usb_cam:
@@ -247,8 +265,7 @@ class ModuleManager:
                 return "error", f"摄像头 {usb_cam} 无访问权限"
             return "ok", ""
         if name == "vision":
-            r_ob = subprocess.run(["lsusb", "-d", "2bc5:0403"], capture_output=True, text=True)
-            if not has_csi_camera() and not find_usb_camera_dev() and not self._is_fusion_running() and r_ob.returncode != 0:
+            if not has_csi_camera() and not find_usb_camera_dev() and not self._is_fusion_running() and not self._has_usb_vid_pid("2bc5", "0403"):
                 return "error", "未检测到任何摄像头（CAM1 与 Orbbec USB 均未就绪）"
             return "ok", ""
         if name == "autonomy":
@@ -261,14 +278,13 @@ class ModuleManager:
                 return "warn", "依赖提示：" + "，".join(missing)
             return "ok", ""
         if name == "voice":
-            r_usb = subprocess.run(["lsusb", "-d", "0c76:161f"], capture_output=True, text=True)
-            r_ch = subprocess.run(["lsusb", "-d", "1a86:7523"], capture_output=True, text=True)
-            has_audio = (r_usb.returncode == 0)
+            has_audio = self._has_usb_vid_pid("0c76", "161f")
+            has_ch = self._has_usb_vid_pid("1a86", "7523")
             if not has_audio:
                 r_ar = subprocess.run(["arecord", "-l"], capture_output=True, text=True)
                 has_audio = ("USB Audio" in (r_ar.stdout or "")) or ("USB PnP Audio" in (r_ar.stdout or ""))
             non_lidar_usb = [p for p in Path("/dev").glob("ttyUSB*") if str(p) != LD06_PORT]
-            has_serial = (r_ch.returncode == 0) or bool(non_lidar_usb)
+            has_serial = (has_ch) or bool(non_lidar_usb)
             if not has_audio and not has_serial:
                 return "error", "未检测到 AI 语音模块（USB 声卡与 CH340 均未接入）"
             if not has_serial:
@@ -278,7 +294,7 @@ class ModuleManager:
 
     def get_all_status(self, force: bool = False) -> dict:
         now = time.monotonic()
-        if not force and self._status_cache is not None and (now - self._status_cache_ts) < 1.5:
+        if not force and self._status_cache is not None and (now - self._status_cache_ts) < 5.0:
             return self._status_cache
         out = {}
         csi_run = self.detect_module_running("vision_csi", self._find_pids(self.specs["vision_csi"]["check_patterns"]))

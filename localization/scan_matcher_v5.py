@@ -21,6 +21,8 @@ Implements:
 
 from __future__ import annotations
 
+import logging
+
 import os
 
 # v5.0.1: Enforce single-threaded BLAS/OpenMP to eliminate multi-core contention spikes on Jetson Orin
@@ -174,7 +176,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reject_cv_zero_streak": 3,
         "lost_streak_threshold": 10,
         "self_heal_interval_s": 0.90,
-        "self_heal_min_hit_rate": 0.78,
+        "self_heal_min_hit_rate": 0.65,
         "self_heal_confirm_frames": 2,
         "distinct_peak_dist_m": 0.50,
         "distinct_peak_yaw_deg": 45.0,
@@ -1774,7 +1776,7 @@ class LocalizerCoreV5:
                 x_pred=None, p_inv=None, prior_weight=0.0,
                 deadline_perf=t_perf0 + 0.45, probe_180_twin=True,
             )
-            heal_min_hit = float(rec.get("self_heal_min_hit_rate", 0.78))
+            heal_min_hit = float(rec.get("self_heal_min_hit_rate", 0.65))
             heal_req_votes = max(1, int(rec.get("self_heal_confirm_frames", 2)))
             heal_state = "LOST"
             heal_sc, heal_margin, heal_hit, heal_med, heal_np = best_sc, 0.0, hit_rate, med_cm, north_pen
@@ -1785,6 +1787,28 @@ class LocalizerCoreV5:
                 heal_margin = h_sc1 - h_sc2
                 heal_hit, heal_med, heal_np = self._compute_scan_diagnostics(h_p1, bx, by)
                 h_bimodal = (len(modes_g) >= 2) and (heal_margin < req_margin)
+                if h_bimodal and (not self.gyro.imu_frozen):
+                    _, h_sc2_p, h_p2 = modes_g[1]
+                    yaw_pair_diff = math.degrees(abs(wrap_angle(h_p1[2] - h_p2[2])))
+                    if h_sc1 >= 0.85 and h_sc2_p >= 0.85 and 135.0 <= yaw_pair_diff <= 225.0:
+                        hit2, med2, np2 = self._compute_scan_diagnostics(h_p2, bx, by)
+                        if heal_hit >= 0.80 and hit2 >= 0.80:
+                            imu_yaw = float(x_pred[2])
+                            d1 = math.degrees(abs(wrap_angle(h_p1[2] - imu_yaw)))
+                            d2 = math.degrees(abs(wrap_angle(h_p2[2] - imu_yaw)))
+                            chosen_imu = None
+                            if d1 < 45.0 and d2 >= 90.0:
+                                chosen_imu = (h_sc1, h_p1, heal_hit, heal_med, heal_np, d1, d2)
+                            elif d2 < 45.0 and d1 >= 90.0:
+                                chosen_imu = (h_sc2_p, h_p2, hit2, med2, np2, d2, d1)
+                            if chosen_imu is not None:
+                                h_sc1, h_p1, heal_hit, heal_med, heal_np, d_win, d_lose = chosen_imu
+                                heal_sc = h_sc1
+                                h_bimodal = False
+                                logging.getLogger("imu_scan_localizer").info(
+                                    "V5[S4] IMU航向仲裁解除180°对称歧义: pose=(%.3f,%.3f,%.1fdeg) imu_diff=%.1fdeg vs twin=%.1fdeg sc=%.3f hit=%.0f%%",
+                                    h_p1[0], h_p1[1], math.degrees(h_p1[2]), d_win, d_lose, h_sc1, heal_hit * 100.0,
+                                )
                 if h_bimodal:
                     heal_state = "AMBIGUOUS"
                     self._self_heal_votes = 0

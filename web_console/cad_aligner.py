@@ -790,3 +790,440 @@ def save_alignment(
         return {"ok": False, "error": "非法的保存路径"}
     p.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return {"ok": True, "path": str(p), "alignment": record}
+
+
+# ============================================================================
+# CAD-Bound Route Templates & Rigid-Body Projection Across Maps
+# ============================================================================
+
+CAD_BOUND_ROUTES_FILE = VOX_ROOT / "config" / "cad_bound_routes.json"
+
+
+def map_points_to_cad(
+    points: list[list[float]] | list[tuple[float, float]],
+    alignment: dict[str, Any],
+) -> list[list[float]]:
+    """Inverse rigid+scale transform: SLAM map (x, y) -> CAD-centered metric (x_cad, y_cad)."""
+    dx = float(alignment["dx"])
+    dy = float(alignment["dy"])
+    yaw_rad = math.radians(float(alignment["yaw_deg"]))
+    scale = float(alignment.get("scale", 1.0) or 1.0)
+    if abs(scale) < 1e-9:
+        scale = 1.0
+    c, s = math.cos(yaw_rad), math.sin(yaw_rad)
+    out: list[list[float]] = []
+    for pt in points or []:
+        mx, my = float(pt[0]), float(pt[1])
+        ux = (mx - dx) / scale
+        uy = (my - dy) / scale
+        cx = c * ux + s * uy
+        cy = -s * ux + c * uy
+        out.append([round(cx, 6), round(cy, 6)])
+    return out
+
+
+def cad_points_to_map(
+    cad_points: list[list[float]] | list[tuple[float, float]],
+    alignment: dict[str, Any],
+) -> list[list[float]]:
+    """Forward rigid+scale transform: CAD-centered metric (x_cad, y_cad) -> SLAM map (x, y)."""
+    dx = float(alignment["dx"])
+    dy = float(alignment["dy"])
+    yaw_rad = math.radians(float(alignment["yaw_deg"]))
+    scale = float(alignment.get("scale", 1.0) or 1.0)
+    c, s = math.cos(yaw_rad), math.sin(yaw_rad)
+    out: list[list[float]] = []
+    for pt in cad_points or []:
+        cx, cy = float(pt[0]), float(pt[1])
+        mx = dx + scale * (c * cx - s * cy)
+        my = dy + scale * (s * cx + c * cy)
+        out.append([round(mx, 5), round(my, 5)])
+    return out
+
+
+def _polyline_length_m(points: list[list[float]]) -> float:
+    if len(points) < 2:
+        return 0.0
+    total = 0.0
+    for i in range(1, len(points)):
+        total += math.hypot(float(points[i][0]) - float(points[i - 1][0]), float(points[i][1]) - float(points[i - 1][1]))
+    return round(total, 3)
+
+
+def load_cad_bound_routes(store_file: Path = CAD_BOUND_ROUTES_FILE) -> dict[str, Any]:
+    if not store_file.is_file():
+        return {"auto_apply": True, "cads": {}}
+    try:
+        data = json.loads(store_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"auto_apply": True, "cads": {}}
+        data.setdefault("auto_apply", True)
+        if not isinstance(data.get("cads"), dict):
+            data["cads"] = {}
+        return data
+    except Exception:
+        return {"auto_apply": True, "cads": {}}
+
+
+def save_cad_bound_routes(data: dict[str, Any], store_file: Path = CAD_BOUND_ROUTES_FILE) -> None:
+    store_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = store_file.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(store_file)
+
+
+def get_cad_bound_routes(
+    cad_id: str = "default",
+    store_file: Path = CAD_BOUND_ROUTES_FILE,
+    include_points: bool = False,
+) -> dict[str, Any]:
+    ok_c, cid, err_c = validate_safe_id(str(cad_id or "default"), "cad_id")
+    if not ok_c:
+        return {"ok": False, "error": err_c}
+    store = load_cad_bound_routes(store_file)
+    cad_bucket = (store.get("cads") or {}).get(cid) or {}
+    routes = cad_bucket.get("routes") if isinstance(cad_bucket.get("routes"), list) else []
+    summary = []
+    for r in routes:
+        item = {
+            "id": str(r.get("id") or ""),
+            "slot_index": r.get("slot_index"),
+            "name": str(r.get("name") or ""),
+            "closed_loop": bool(r.get("closed_loop", False)),
+            "length_m": float(r.get("length_m", 0.0)),
+            "point_count": len(r.get("cad_points") or []),
+            "source_map_id": str(r.get("source_map_id") or ""),
+            "updated_at": str(r.get("updated_at") or ""),
+        }
+        if include_points:
+            item["cad_points"] = r.get("cad_points") or []
+        summary.append(item)
+    return {
+        "ok": True,
+        "cad_id": cid,
+        "auto_apply": bool(store.get("auto_apply", True)),
+        "count": len(summary),
+        "routes": summary,
+    }
+
+
+def set_cad_routes_auto_apply(
+    auto_apply: bool,
+    store_file: Path = CAD_BOUND_ROUTES_FILE,
+) -> dict[str, Any]:
+    store = load_cad_bound_routes(store_file)
+    store["auto_apply"] = bool(auto_apply)
+    save_cad_bound_routes(store, store_file)
+    return {"ok": True, "auto_apply": store["auto_apply"]}
+
+
+def bind_route_to_cad(
+    cad_id: str,
+    route_entry: dict[str, Any],
+    alignment: dict[str, Any],
+    source_map_id: str = "",
+    slot_index: int | None = None,
+    store_file: Path = CAD_BOUND_ROUTES_FILE,
+) -> dict[str, Any]:
+    ok_c, cid, err_c = validate_safe_id(str(cad_id or "default"), "cad_id")
+    if not ok_c:
+        return {"ok": False, "error": err_c}
+    pts = route_entry.get("points") or []
+    if len(pts) < 2:
+        return {"ok": False, "error": "路线点数不足（至少 2 个点），无法绑定到 CAD"}
+    if not isinstance(alignment, dict) or "dx" not in alignment or "dy" not in alignment or "yaw_deg" not in alignment:
+        return {"ok": False, "error": "缺少有效的 CAD 拟合变换 (dx, dy, yaw_deg)"}
+
+    cad_pts = map_points_to_cad(pts, alignment)
+    cad_zones: list[dict[str, Any]] = []
+    for z in (route_entry.get("special_zones") or []):
+        if not isinstance(z, dict):
+            continue
+        zs, ze = z.get("start") or {}, z.get("end") or {}
+        if "x" in zs and "y" in zs and "x" in ze and "y" in ze:
+            cs = map_points_to_cad([[zs["x"], zs["y"]]], alignment)[0]
+            ce = map_points_to_cad([[ze["x"], ze["y"]]], alignment)[0]
+            cad_zones.append({
+                "id": str(z.get("id") or ""),
+                "type": str(z.get("type") or "force_left_full"),
+                "start": {"x": cs[0], "y": cs[1], "radius_m": float(zs.get("radius_m", 0.35))},
+                "end": {"x": ce[0], "y": ce[1], "radius_m": float(ze.get("radius_m", 0.40))},
+            })
+
+    rid = str(route_entry.get("id") or f"cad_rt_{int(time.time() * 1000)}").strip()
+    rname = str(route_entry.get("name") or "默认路线").strip() or "默认路线"
+    closed = bool(route_entry.get("closed_loop", route_entry.get("closed", False)))
+    now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+    tpl = {
+        "id": rid,
+        "slot_index": int(slot_index) if slot_index is not None else None,
+        "name": rname,
+        "closed_loop": closed,
+        "length_m": _polyline_length_m(cad_pts),
+        "source_map_id": str(source_map_id or ""),
+        "updated_at": now_str,
+        "cad_points": cad_pts,
+        "cad_special_zones": cad_zones,
+        "note": "刚体变换保持弧长 s_m 不变（路线 2 特殊点弧长可无缝沿用）",
+    }
+
+    store = load_cad_bound_routes(store_file)
+    cads = store.setdefault("cads", {})
+    bucket = cads.setdefault(cid, {"routes": []})
+    routes_list: list[dict[str, Any]] = bucket.setdefault("routes", [])
+
+    replaced = False
+    for i, existing in enumerate(routes_list):
+        same_id = str(existing.get("id") or "") == rid
+        same_name = str(existing.get("name") or "") == rname
+        same_slot = (slot_index is not None) and (existing.get("slot_index") == int(slot_index))
+        if same_id or same_name or same_slot:
+            routes_list[i] = tpl
+            replaced = True
+            break
+    if not replaced:
+        routes_list.append(tpl)
+
+    # Keep templates sorted by slot_index (None at end) so route 1 / route 2 order is preserved
+    routes_list.sort(key=lambda r: (1 if r.get("slot_index") is None else 0, r.get("slot_index") or 0))
+    save_cad_bound_routes(store, store_file)
+    return {
+        "ok": True,
+        "cad_id": cid,
+        "replaced": replaced,
+        "route": {k: v for k, v in tpl.items() if k != "cad_points"},
+        "point_count": len(cad_pts),
+        "total_bound": len(routes_list),
+    }
+
+
+def unbind_cad_route(
+    route_id: str,
+    cad_id: str = "",
+    store_file: Path = CAD_BOUND_ROUTES_FILE,
+) -> dict[str, Any]:
+    target = str(route_id or "").strip()
+    if not target:
+        return {"ok": False, "error": "缺少 route_id"}
+    store = load_cad_bound_routes(store_file)
+    cads = store.get("cads") or {}
+    cids = [cad_id] if cad_id else list(cads.keys())
+    removed = False
+    removed_cad = ""
+    for cid in cids:
+        bucket = cads.get(cid)
+        if not isinstance(bucket, dict):
+            continue
+        rlist = bucket.get("routes") or []
+        new_list = [r for r in rlist if str(r.get("id") or "") != target]
+        if len(new_list) != len(rlist):
+            bucket["routes"] = new_list
+            removed = True
+            removed_cad = cid
+            break
+    if not removed:
+        return {"ok": False, "error": f"未找到已绑定路线: {target}"}
+    save_cad_bound_routes(store, store_file)
+    return {"ok": True, "removed_id": target, "cad_id": removed_cad}
+
+
+def project_cad_routes_to_map(
+    map_id: str,
+    alignment: dict[str, Any],
+    routes_dir: Path,
+    store_file: Path = CAD_BOUND_ROUTES_FILE,
+    selected_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    ok_m, mid, err_m = validate_safe_id(str(map_id or ""), "map_id")
+    if not ok_m:
+        return {"ok": False, "error": err_m}
+    if not isinstance(alignment, dict) or "dx" not in alignment or "dy" not in alignment or "yaw_deg" not in alignment:
+        return {"ok": False, "error": "缺少有效的 CAD 拟合变换 (dx, dy, yaw_deg)"}
+    cid = str(alignment.get("cad_id") or "default").strip() or "default"
+    store = load_cad_bound_routes(store_file)
+    bucket = (store.get("cads") or {}).get(cid) or {}
+    templates = bucket.get("routes") if isinstance(bucket.get("routes"), list) else []
+    if selected_ids is not None:
+        sel_set = {str(x).strip() for x in selected_ids if str(x).strip()}
+        templates = [t for t in templates if str(t.get("id") or "").strip() in sel_set]
+    if not templates:
+        return {"ok": True, "map_id": mid, "cad_id": cid, "applied_count": 0, "route_names": []}
+
+    routes_dir.mkdir(parents=True, exist_ok=True)
+    rfile = (routes_dir / f"{mid}.json").resolve()
+    existing_routes: list[dict[str, Any]] = []
+    active_rid = ""
+    if rfile.is_file():
+        try:
+            saved = json.loads(rfile.read_text(encoding="utf-8"))
+            if isinstance(saved, dict) and isinstance(saved.get("routes"), list):
+                existing_routes = list(saved["routes"])
+                active_rid = str(saved.get("active_route_id") or "")
+            elif isinstance(saved, dict) and isinstance(saved.get("points"), list):
+                existing_routes = [{
+                    "id": "default",
+                    "name": "默认路线",
+                    "closed_loop": bool(saved.get("closed_loop", False)),
+                    "length_m": float(saved.get("length_m", 0.0)),
+                    "saved_at": str(saved.get("saved_at") or ""),
+                    "points": saved["points"],
+                    "special_zones": saved.get("special_zones") or [],
+                }]
+                active_rid = "default"
+        except Exception:
+            existing_routes = []
+
+    now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+    applied_names: list[str] = []
+    for tpl in templates:
+        cad_pts = tpl.get("cad_points") or []
+        if len(cad_pts) < 2:
+            continue
+        new_pts = cad_points_to_map(cad_pts, alignment)
+        new_zones: list[dict[str, Any]] = []
+        for cz in (tpl.get("cad_special_zones") or []):
+            if not isinstance(cz, dict):
+                continue
+            zs, ze = cz.get("start") or {}, cz.get("end") or {}
+            if "x" in zs and "y" in zs and "x" in ze and "y" in ze:
+                ms = cad_points_to_map([[zs["x"], zs["y"]]], alignment)[0]
+                me = cad_points_to_map([[ze["x"], ze["y"]]], alignment)[0]
+                new_zones.append({
+                    "id": str(cz.get("id") or ""),
+                    "type": str(cz.get("type") or "force_left_full"),
+                    "start": {"x": ms[0], "y": ms[1], "radius_m": float(zs.get("radius_m", 0.35))},
+                    "end": {"x": me[0], "y": me[1], "radius_m": float(ze.get("radius_m", 0.40))},
+                })
+        tid = str(tpl.get("id") or f"cad_rt_{int(time.time() * 1000)}")
+        tname = str(tpl.get("name") or "默认路线")
+        slot_idx = tpl.get("slot_index")
+        new_entry = {
+            "id": tid,
+            "name": tname,
+            "closed_loop": bool(tpl.get("closed_loop", False)),
+            "length_m": _polyline_length_m(new_pts),
+            "saved_at": now_str,
+            "points": new_pts,
+            "special_zones": new_zones,
+            "cad_projected_from": cid,
+        }
+
+        # Overwrite by matching id or name first, then by slot_index if in range, else append
+        match_i = None
+        for idx, er in enumerate(existing_routes):
+            if str(er.get("id") or "") == tid or str(er.get("name") or "") == tname:
+                match_i = idx
+                break
+        if match_i is None and slot_idx is not None and 0 <= int(slot_idx) < len(existing_routes):
+            match_i = int(slot_idx)
+
+        if match_i is not None:
+            # Preserve existing route id if slot matched by name/slot, or use template id cleanly
+            existing_routes[match_i] = new_entry
+        else:
+            existing_routes.append(new_entry)
+        applied_names.append(tname)
+
+    if not active_rid or not any(str(r.get("id") or "") == active_rid for r in existing_routes):
+        active_rid = str(existing_routes[0]["id"]) if existing_routes else ""
+
+    payload = {
+        "map_id": mid,
+        "active_route_id": active_rid,
+        "routes": existing_routes,
+    }
+    tmp = rfile.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(rfile)
+    return {
+        "ok": True,
+        "map_id": mid,
+        "cad_id": cid,
+        "applied_count": len(applied_names),
+        "route_names": applied_names,
+        "active_route_id": active_rid,
+    }
+
+
+def _read_map_route_entries(rfile: Path) -> list[dict[str, Any]]:
+    if not rfile.is_file():
+        return []
+    try:
+        saved = json.loads(rfile.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if isinstance(saved, dict) and isinstance(saved.get("routes"), list):
+        return [r for r in saved["routes"] if isinstance(r, dict) and len(r.get("points") or []) >= 2]
+    if isinstance(saved, dict) and isinstance(saved.get("points"), list) and len(saved["points"]) >= 2:
+        return [{
+            "id": "default",
+            "name": "默认路线",
+            "closed_loop": bool(saved.get("closed_loop", False)),
+            "length_m": float(saved.get("length_m", 0.0)),
+            "points": saved["points"],
+            "special_zones": saved.get("special_zones") or [],
+        }]
+    return []
+
+
+def load_route_from_map_file(
+    map_id: str,
+    route_id: str,
+    routes_dir: Path,
+) -> tuple[dict[str, Any] | None, int | None]:
+    ok_m, mid, _ = validate_safe_id(str(map_id or ""), "map_id")
+    if not ok_m:
+        return None, None
+    entries = _read_map_route_entries((routes_dir / f"{mid}.json").resolve())
+    rid = str(route_id or "").strip()
+    for idx, rt in enumerate(entries):
+        if (not rid) or str(rt.get("id") or "") == rid:
+            return rt, idx
+    return None, None
+
+
+def list_source_maps_and_routes(
+    routes_dir: Path,
+    alignments_dir: Path = ALIGNMENTS_DIR,
+    map_id: str = "",
+) -> dict[str, Any]:
+    maps_out: list[dict[str, Any]] = []
+    if routes_dir.is_dir():
+        for rfile in sorted(routes_dir.glob("*.json"), reverse=True):
+            mid = rfile.stem
+            entries = _read_map_route_entries(rfile)
+            if not entries:
+                continue
+            al_res = get_alignment(mid, alignments_dir=alignments_dir)
+            al = al_res.get("alignment") if al_res.get("exists") else None
+            maps_out.append({
+                "map_id": mid,
+                "has_alignment": bool(al is not None),
+                "cad_id": str((al or {}).get("cad_id") or ""),
+                "routes": [
+                    {
+                        "id": str(rt.get("id") or ""),
+                        "slot_index": idx,
+                        "name": str(rt.get("name") or f"路线{idx + 1}"),
+                        "closed_loop": bool(rt.get("closed_loop", False)),
+                        "length_m": float(rt.get("length_m") or _polyline_length_m(rt.get("points") or [])),
+                        "point_count": len(rt.get("points") or []),
+                    }
+                    for idx, rt in enumerate(entries)
+                ],
+            })
+    # Sort aligned maps first
+    maps_out.sort(key=lambda m: (0 if m["has_alignment"] else 1, m["map_id"]), reverse=False)
+    selected_routes: list[dict[str, Any]] = []
+    if map_id:
+        for m in maps_out:
+            if m["map_id"] == map_id:
+                selected_routes = m["routes"]
+                break
+    elif maps_out:
+        selected_routes = maps_out[0]["routes"]
+    return {
+        "ok": True,
+        "maps": maps_out,
+        "routes": selected_routes,
+    }

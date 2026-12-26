@@ -31,6 +31,13 @@ VOICE_PHRASES: dict[str, str] = {
     "low_battery": "电量较低，请及时充电",
     "nav_arrived": "已到达目的地",
     "estop": "已紧急停车",
+    "overtake_cut_out": "前方发现车辆，准备向左变道超车",
+    "overtake_hold": "已进入相邻车道，保持直行",
+    "overtake_return": "超车完成，正在返回原车道",
+    "overtake_blocked": "左侧车道受阻，暂缓超车",
+    "route2_arrived": "已到达目的地",
+    "route2_resume": "开启自动巡航，继续出发",
+    "route2_start": "开启自动巡航",
 }
 
 VOICE_COOLDOWNS: dict[str, float] = {
@@ -42,6 +49,13 @@ VOICE_COOLDOWNS: dict[str, float] = {
     "tl_right_exempt": 1.5,
     "nav_arrived": 1.5,
     "estop": 1.5,
+    "overtake_cut_out": 2.0,
+    "overtake_hold": 2.0,
+    "overtake_return": 2.0,
+    "overtake_blocked": 5.0,
+    "route2_arrived": 2.0,
+    "route2_resume": 2.0,
+    "route2_start": 2.0,
 }
 
 
@@ -102,6 +116,11 @@ def detect_audio_player(preferred_alsa: str = "") -> tuple[list[str] | None, str
 class VoiceAnnouncer:
     """Async single-slot offline WAV announcer with per-event cooldowns."""
 
+    @staticmethod
+    def _is_usb_device(dev: str) -> bool:
+        d = (dev or "").lower()
+        return ("usb" in d) or ("plughw:0" in d)
+
     def __init__(
         self,
         audio_dir: Path | str,
@@ -111,6 +130,8 @@ class VoiceAnnouncer:
         player_cmd: list[str] | None = None,
         device_label: str | None = None,
         detect_hardware: bool = True,
+        probe_fn: Callable[[], tuple[list[str] | None, str]] | None = None,
+        reprobe_interval_s: float = 10.0,
     ) -> None:
         self.audio_dir = Path(audio_dir)
         if enabled is None:
@@ -119,18 +140,25 @@ class VoiceAnnouncer:
         else:
             self.enabled = bool(enabled)
         self._log_fn = log_fn
+        self._preferred_alsa = preferred_alsa
+        self._probe_fn = probe_fn or (lambda: detect_audio_player(preferred_alsa=self._preferred_alsa))
+        self._reprobe_interval_s = max(0.0, float(reprobe_interval_s))
+        self._last_reprobe_mono = 0.0
+        self._custom_player_cmd = (player_cmd is not None) or ((not detect_hardware) and (probe_fn is None))
 
         if player_cmd is not None:
             self._player_cmd: list[str] | None = list(player_cmd) if player_cmd else None
             self.voice_device = device_label or ("custom" if self._player_cmd else "none")
-        elif detect_hardware:
-            self._player_cmd, self.voice_device = detect_audio_player(preferred_alsa=preferred_alsa)
+        elif detect_hardware or (probe_fn is not None):
+            self._player_cmd, self.voice_device = self._probe_fn()
         else:
             self._player_cmd, self.voice_device = None, device_label or "none"
+        self._was_usb = self._is_usb_device(self.voice_device)
 
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._pending: tuple[str, str, Path] | None = None
+        self._active_proc: subprocess.Popen | None = None
         self._stop_evt = threading.Event()
         self._last_trigger_mono: dict[str, float] = {}
 
@@ -141,6 +169,8 @@ class VoiceAnnouncer:
         self.last_voice_ts = 0.0
         self.play_count = 0
         self.error_count = 0
+        self._on_announce = None
+        self._on_device_change = None
 
         self._worker = threading.Thread(target=self._run_loop, name="voxguard_voice", daemon=True)
         self._worker.start()
@@ -153,6 +183,52 @@ class VoiceAnnouncer:
             except Exception:
                 pass
         logger.info(msg)
+
+    def set_on_announce(self, cb) -> None:
+        self._on_announce = cb
+
+    def set_on_device_change(self, cb) -> None:
+        self._on_device_change = cb
+
+    def _maybe_reprobe(self, force: bool = False) -> bool:
+        if self._custom_player_cmd:
+            return False
+        now_m = time.monotonic()
+        if (not force) and (now_m - self._last_reprobe_mono) < self._reprobe_interval_s:
+            return False
+        self._last_reprobe_mono = now_m
+        try:
+            new_cmd, new_dev = self._probe_fn()
+        except Exception:
+            return False
+        changed = False
+        edge_msg = None
+        edge_lv = "info"
+        with self._lock:
+            old_dev = self.voice_device
+            was_usb = self._was_usb
+            now_usb = self._is_usb_device(new_dev)
+            if new_dev != old_dev or new_cmd != self._player_cmd:
+                self._player_cmd = list(new_cmd) if new_cmd else None
+                self.voice_device = new_dev
+                changed = True
+            if now_usb != was_usb:
+                self._was_usb = now_usb
+                if now_usb:
+                    edge_lv = "ok"
+                    edge_msg = f"已重新检测到 USB 音箱并切回输出 ({new_dev})"
+                else:
+                    edge_lv = "warn"
+                    edge_msg = f"USB 音箱掉线，已回退音频输出 ({new_dev})"
+        if edge_msg:
+            self._emit_log(f"[VOICE] {edge_msg}")
+            dcb = self._on_device_change
+            if dcb is not None:
+                try:
+                    dcb(edge_lv, edge_msg)
+                except Exception:
+                    pass
+        return changed
 
     def apply_config(self, cfg: dict[str, Any] | None) -> dict[str, Any]:
         """Hot-apply voice tuning parameters without restarting service."""
@@ -202,9 +278,22 @@ class VoiceAnnouncer:
             wav_path = self.audio_dir / f"{k}.wav"
             # Length-1 latest-overwrite slot: drops any unplayed older item immediately
             self._pending = (k, text, wav_path)
+            proc_to_stop = self._active_proc
             self._cond.notify()
 
+        if proc_to_stop is not None:
+            try:
+                proc_to_stop.terminate()
+            except Exception:
+                pass
+
         self._emit_log(f"[VOICE] 播报: {k} ({text})")
+        cb = self._on_announce
+        if cb is not None:
+            try:
+                cb(k, text)
+            except Exception:
+                pass
         return True
 
     def _run_loop(self) -> None:
@@ -239,22 +328,56 @@ class VoiceAnnouncer:
     def _play_wav_safe(self, wav_path: Path) -> None:
         if not wav_path.is_file():
             return
+        if (not self._custom_player_cmd) and ((not self._player_cmd) or (not self._is_usb_device(self.voice_device))):
+            self._maybe_reprobe(force=False)
         cmd = self._build_play_cmd(wav_path)
         if not cmd:
             return
-        try:
-            subprocess.run(
-                cmd,
+        def _run_interruptible(run_cmd: list[str]) -> tuple[int, bool]:
+            proc = subprocess.Popen(
+                run_cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=8.0,
-                check=False,
             )
+            with self._lock:
+                self._active_proc = proc
+            try:
+                rc = proc.wait(timeout=8.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+                rc = -1
+            finally:
+                with self._lock:
+                    if self._active_proc is proc:
+                        self._active_proc = None
+                    interrupted = (self._pending is not None) or self._stop_evt.is_set()
+            return rc, interrupted
+
+        try:
+            rc, interrupted = _run_interruptible(cmd)
+            if rc != 0:
+                if interrupted:
+                    return
+                with self._lock:
+                    self.error_count += 1
+                if self._maybe_reprobe(force=False):
+                    retry_cmd = self._build_play_cmd(wav_path)
+                    if retry_cmd:
+                        rc2, interrupted2 = _run_interruptible(retry_cmd)
+                        if rc2 == 0:
+                            with self._lock:
+                                self.play_count += 1
+                return
             with self._lock:
                 self.play_count += 1
         except Exception:
             with self._lock:
                 self.error_count += 1
+            self._maybe_reprobe(force=False)
 
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -274,4 +397,10 @@ class VoiceAnnouncer:
     def close(self) -> None:
         self._stop_evt.set()
         with self._cond:
+            proc_to_stop = self._active_proc
             self._cond.notify_all()
+        if proc_to_stop is not None:
+            try:
+                proc_to_stop.terminate()
+            except Exception:
+                pass

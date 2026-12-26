@@ -1,3 +1,4 @@
+from collections import deque
 """Map navigation, route recording and chassis telemetry for the web console."""
 
 from copy import deepcopy
@@ -198,14 +199,22 @@ class NavRouteMixin:
         "kd": (0.0, 1.0),
         "lookahead_m": (0.24, 1.0),
         "stop_dist_m": (0.15, 1.50),
+        "obs_stop_dist_m": (0.15, 1.50),
+        "obs_lat_margin_m": (0.02, 0.30),
         "obs_min_range_m": (0.0, 0.25),
         "obs_half_angle_deg": (15.0, 50.0),
         "obs_pause_timeout_s": (2.0, 30.0),
+        "obs_detour_wait_s": (0.5, 10.0),
+        "obs_detour_offset_m": (0.20, 1.00),
+        "obs_detour_vx_scale": (0.40, 1.00),
+        "obs_detour_clear_s": (0.2, 5.0),
+        "obs_detour_max_dist_m": (0.8, 5.0),
         "scan_timeout_s": (0.5, 3.0),
         "behind_deg": (110.0, 170.0),
         "pose_timeout_s": (0.8, 5.0),
         "corner_slow_35": (0.35, 1.0),
         "corner_slow_20": (0.50, 1.0),
+        "max_wz": (0.40, 2.50),
         "tl_trigger_dist_m": (0.50, 3.00),
         "tl_stop_dist_m": (0.10, 0.80),
         "tl_lane_half_width_m": (0.20, 1.50),
@@ -221,9 +230,25 @@ class NavRouteMixin:
         "voice_obs_cooldown_s": (1.0, 30.0),
         "voice_low_battery_v": (10.5, 12.2),
         "voice_battery_cooldown_s": (10.0, 300.0),
+        "overtake_trigger_dist_m": (0.60, 2.00),
+        "overtake_min_dist_m": (0.30, 1.20),
+        "overtake_max_dist_m": (0.80, 3.00),
+        "overtake_roi_top": (0.20, 0.80),
+        "overtake_hfov_deg": (40.0, 90.0),
+        "overtake_extra_offset_m": (0.00, 0.60),
+        "overtake_hold_dist_m": (0.20, 6.00),
+        "overtake_hold_max_s": (0.5, 60.0),
+        "overtake_zone_start_m": (0.0, 50.0),
+        "overtake_zone_end_m": (0.0, 50.0),
+        "r2_overtake_voice_s_m": (0.0, 50.0),
+        "r2_overtake_wait_s": (0.0, 10.0),
+        "r2_stop_s_m": (0.0, 50.0),
+        "r2_stop_wait_s": (1.0, 60.0),
+        "r2_start_voice_delay_s": (0.0, 60.0),
     }
     _NAV_INT_BOUNDS = {
         "max_vx": (150, 300),
+        "turn_vx": (150, 260),
         "max_steer": (150, 1500),
         "obs_min_points": (1, 10),
         "obs_debounce_frames": (1, 8),
@@ -232,12 +257,20 @@ class NavRouteMixin:
         "tl_min_area": (8, 500),
         "tl_debounce_frames": (1, 8),
         "voice_volume_pct": (0, 150),
+        "overtake_debounce_frames": (1, 10),
+        "overtake_min_area": (15, 500),
+        "overtake_hsv_h_min": (0, 179),
+        "overtake_hsv_h_max": (0, 179),
+        "overtake_hsv_s_min": (0, 255),
+        "overtake_hsv_v_min": (0, 255),
     }
-    _NAV_BOOL_KEYS = ("use_keepout", "obs_enabled", "obs_auto_resume", "behind_enabled", "tl_enabled", "tl_stop_on_yellow", "tl_draw_overlay", "voice_enabled")
+    _NAV_BOOL_KEYS = ("use_keepout", "obs_enabled", "obs_auto_resume", "obs_detour_enabled", "obs_ignore_static_wall", "behind_enabled", "tl_enabled", "tl_stop_on_yellow", "tl_draw_overlay", "voice_enabled", "overtake_enabled", "overtake_voice_enabled", "r2_special_enabled", "r2_start_voice_enabled")
 
     def _default_nav_cfg(self) -> dict:
         return {
             "max_vx": 180,
+            "turn_vx": 175,
+            "max_wz": 1.20,
             "max_steer": 1450,
             "kp": 1.2,
             "ki": 0.08,
@@ -247,13 +280,22 @@ class NavRouteMixin:
             "corner_slow_20": 0.75,
             "steer_center_cmd": int(CENTER_CMD),
             "obs_enabled": bool(self._expo_backend),
-            "stop_dist_m": 0.25,
+            "stop_dist_m": 0.35,
+            "obs_stop_dist_m": 0.35,
+            "obs_lat_margin_m": 0.03,
+            "obs_ignore_static_wall": True,
             "obs_min_range_m": 0.06,
             "obs_half_angle_deg": 35.0,
             "obs_min_points": 3,
             "obs_debounce_frames": 3,
-            "obs_auto_resume": False,
-            "obs_pause_timeout_s": 8.0,
+            "obs_auto_resume": True,
+            "obs_pause_timeout_s": 10.0,
+            "obs_detour_enabled": True,
+            "obs_detour_wait_s": 2.5,
+            "obs_detour_offset_m": 0.50,
+            "obs_detour_vx_scale": 0.65,
+            "obs_detour_clear_s": 0.5,
+            "obs_detour_max_dist_m": 2.2,
             "scan_timeout_s": 1.0,
             "behind_enabled": True,
             "behind_deg": 155.0,
@@ -282,21 +324,56 @@ class NavRouteMixin:
             "voice_obs_cooldown_s": 5.0,
             "voice_low_battery_v": 11.4,
             "voice_battery_cooldown_s": 60.0,
+            "overtake_enabled": True,
+            "overtake_voice_enabled": True,
+            "overtake_trigger_dist_m": 1.45,
+            "overtake_min_dist_m": 0.60,
+            "overtake_max_dist_m": 1.80,
+            "overtake_debounce_frames": 3,
+            "overtake_roi_top": 0.48,
+            "overtake_min_area": 40,
+            "overtake_hsv_h_min": 45,
+            "overtake_hsv_h_max": 82,
+            "overtake_hsv_s_min": 95,
+            "overtake_hsv_v_min": 50,
+            "overtake_hfov_deg": 60.0,
+            "overtake_extra_offset_m": 0.25,
+            "overtake_hold_dist_m": 4.00,
+            "overtake_hold_max_s": 0.0,
+            "overtake_zone_start_m": 0.0,
+            "overtake_zone_end_m": 0.0,
+            "r2_special_enabled": True,
+            "r2_overtake_voice_s_m": 0.0,
+            "r2_overtake_wait_s": 2.0,
+            "r2_stop_s_m": 0.0,
+            "r2_stop_wait_s": 10.0,
+            "r2_start_voice_enabled": True,
+            "r2_start_voice_delay_s": 7.0,
         }
 
     def _sanitize_nav_cfg_updates(self, body: dict) -> dict:
         updates = {}
-        if "stop_dist_m" in body and body["stop_dist_m"] is not None:
+        if "obs_stop_dist_m" in body and body["obs_stop_dist_m"] is not None:
+            v_sd = _as_float(body["obs_stop_dist_m"])
+            if v_sd <= 0.0:
+                updates["obs_enabled"] = False
+            else:
+                clamped = round(_clamp(v_sd, *self._NAV_FLOAT_BOUNDS["obs_stop_dist_m"]), 3)
+                updates["obs_stop_dist_m"] = clamped
+                updates["stop_dist_m"] = clamped
+        elif "stop_dist_m" in body and body["stop_dist_m"] is not None:
             v_sd = _as_float(body["stop_dist_m"])
             if v_sd <= 0.0:
                 updates["obs_enabled"] = False
             else:
-                updates["stop_dist_m"] = round(_clamp(v_sd, *self._NAV_FLOAT_BOUNDS["stop_dist_m"]), 3)
+                clamped = round(_clamp(v_sd, *self._NAV_FLOAT_BOUNDS["stop_dist_m"]), 3)
+                updates["stop_dist_m"] = clamped
+                updates["obs_stop_dist_m"] = clamped
         for key, (lo, hi) in self._NAV_INT_BOUNDS.items():
             if key in body and body[key] is not None:
                 updates[key] = int(round(_clamp(_as_float(body[key]), lo, hi)))
         for key, (lo, hi) in self._NAV_FLOAT_BOUNDS.items():
-            if key == "stop_dist_m":
+            if key in ("stop_dist_m", "obs_stop_dist_m"):
                 continue
             if key in body and body[key] is not None:
                 updates[key] = round(_clamp(_as_float(body[key]), lo, hi), 3)
@@ -333,6 +410,45 @@ class NavRouteMixin:
         self.nav_state["stop_reason"] = reason
         hist = self.nav_state.setdefault("stop_history", [])
         hist.insert(0, ev)
+
+    def push_event_log(self, level: str, tag: str, msg: str) -> dict:
+        if not hasattr(self, "_event_logs"):
+            self._event_logs = deque(maxlen=150)
+            self._event_log_seq = 0
+            self._event_log_lock = threading.Lock()
+        lv = str(level or "info").lower()
+        if lv not in ("info", "warn", "error", "ok"):
+            lv = "info"
+        tg = str(tag or "NAV").upper()[:12]
+        with self._event_log_lock:
+            self._event_log_seq += 1
+            entry = {
+                "seq": self._event_log_seq,
+                "ts": time.strftime("%H:%M:%S"),
+                "level": lv,
+                "tag": tg,
+                "msg": str(msg or ""),
+            }
+            self._event_logs.append(entry)
+            return entry
+
+    def get_event_logs(self, since_seq: int = 0, limit: int = 60) -> list[dict]:
+        if not hasattr(self, "_event_logs"):
+            return []
+        lim = max(1, min(150, int(limit)))
+        s_seq = max(0, int(since_seq))
+        with self._event_log_lock:
+            if s_seq > 0:
+                items = [e for e in self._event_logs if e["seq"] > s_seq]
+            else:
+                items = list(self._event_logs)
+        return items[-lim:]
+
+    def clear_event_logs(self) -> dict:
+        if hasattr(self, "_event_logs"):
+            with self._event_log_lock:
+                self._event_logs.clear()
+        return {"ok": True, "cleared": True}
         del hist[5:]
 
     def _init_nav_route(self, voxguard_dir: Path):
@@ -345,7 +461,8 @@ class NavRouteMixin:
             "active": False, "state": "IDLE", "msg": "待机（点击地图选点导航）",
             "goal": None, "path": [], "lookahead": None, "path_seq": 0,
             "dist_m": 0.0, "alpha_deg": 0.0, "cte_cm": 0.0, "vx": 0, "steer": 0,
-            "front_min_m": None, "stop_reason": "", "stop_history": [],
+            "special_zone": None,
+            "front_min_m": None, "detour_side": "", "detour_offset_m": 0.0, "stop_reason": "", "stop_history": [],
             "tl_state": {"light": "NONE", "raw_light": "NONE", "action": "IDLE", "intent": "", "tl_name": "", "along_m": None, "fresh": False, "area": 0},
             "cfg": self._default_nav_cfg(),
         }
@@ -356,20 +473,34 @@ class NavRouteMixin:
         self._nav_generation = 0
         self._nav_wp_idx = 0
         self._nav_plan_lock = threading.Lock()
-        self._route_file = voxguard_dir / "config" / "demo_route.json"
+        self._routes_dir = voxguard_dir / "config" / "routes"
+        self._legacy_route_file = voxguard_dir / "config" / "demo_route.json"
+        self._route_file = self._legacy_route_file
+        self._map_routes: list[dict] = []
+        self._active_route_id: str = ""
         self.route_state = {
             "recording": False, "points": [], "length_m": 0.0, "closed_loop": False,
-            "looping": False, "lap": 0, "saved_at": "", "seq": 0,
+            "looping": False, "lap": 0, "saved_at": "", "seq": 0, "special_zones": [],
         }
         self._load_saved_route()
         self._tl_dir = voxguard_dir / "config" / "traffic_lights"
         self._tl_items: list[dict] = []
         self._tl_seq = 0
         self._tl_det: dict = {"state": "NONE", "raw_state": "NONE", "streak": 0, "area": 0, "bbox": None, "confidence": 0.0, "ts": 0.0}
+        self._green_car_det: dict = {"detected": False, "raw_detected": False, "streak": 0, "dist_m": None, "dx_m": None, "dy_m": None, "bbox": None, "area": 0, "ts": 0.0}
+        self._virtual_obs_map: dict | None = None
+        self._overtake_logged_active: bool = False
+        self._route_cum_s: list[float] = []
+        self._auto_straight_zone: tuple[float, float, float] | None = None
+        self._in_overtake_zone: bool = False
+        self._overtake_zone_logged: bool | None = None
         self._load_traffic_lights()
         self._tl_right_announced_ids: set[str] = set()
         self._low_batt_since: float = 0.0
         _log_fn = (lambda m: self.get_logger().info(m)) if hasattr(self, "get_logger") else None
+        self._event_logs = deque(maxlen=150)
+        self._event_log_seq = 0
+        self._event_log_lock = threading.Lock()
         self.announcer = VoiceAnnouncer(
             voxguard_dir / "assets" / "audio",
             preferred_alsa=str(getattr(self, "alsa_playback_dev", "") or ""),
@@ -377,17 +508,47 @@ class NavRouteMixin:
             detect_hardware=hasattr(self, "get_logger"),
         )
         self.announcer.apply_config(self.nav_state["cfg"])
+        self.announcer.set_on_announce(lambda k, txt: self.push_event_log("info", "VOICE", f"语音播报: {txt} ({k})"))
+        self.announcer.set_on_device_change(lambda lv, msg: self.push_event_log(lv, "VOICE", msg))
+        self._pending_voices: list[str] = []
+        self._defer_voice: bool = False
 
     def _reset_nav_pid(self):
         self._nav_int = self._nav_prev_alpha = self._nav_prev_ts = self._nav_d_filt = 0.0
         self._nav_prev_steer = 0
         self._behind_frames = 0
+        self._active_special_zone_id = None
+        self._active_special_zone_since = 0.0
+        self._special_zone_cooldown_ids = set()
+        self._virtual_obs_map = None
+        self._overtake_logged_active = False
+        if hasattr(self, "nav_state"):
+            self.nav_state["special_zone"] = None
         self._obs_hit_frames = 0
         self._obs_clear_frames = 0
         self._obs_pause_since = 0.0
+        self._detour_active = False
+        self._virtual_obs_map = None
+        self._overtake_logged_active = False
+        self._detour_side = 0
+        self._detour_target_offset_m = 0.0
+        self._detour_offset_m = 0.0
+        self._detour_clear_since = 0.0
+        self._detour_last_ts = 0.0
+        self._detour_travel_m = 0.0
+        self._detour_prev_xy = None
+        self._detour_returning = False
         self._tl_cleared_ids = set()
         self._tl_wait_logged_id = None
         self._tl_right_announced_ids = set()
+        self._r2_last_lap = None
+        self._r2_overtake_voice_done = False
+        self._r2_ov_stop_until = 0.0
+        self._r2_stop_done = False
+        self._r2_stop_until = 0.0
+        self._r2_stop_armed = False
+        self._r2_start_voice_due_t = 0.0
+        self._r2_start_voice_done = True
 
 
     def _current_tl_map_id(self) -> str:
@@ -546,6 +707,161 @@ class NavRouteMixin:
                 "seq": self._tl_seq,
             }
 
+    @staticmethod
+    def _compute_longest_straight_zone(pts: list, looping: bool = True) -> tuple[list[float], tuple[float, float, float] | None]:
+        """Return (cumulative_s, (s_start, s_end, length_m)) for the longest contiguous straight segment."""
+        if not pts or len(pts) < 3:
+            return [], None
+        n = len(pts)
+        cum_s = [0.0]
+        for i in range(n - 1):
+            cum_s.append(cum_s[-1] + math.hypot(float(pts[i + 1][0]) - float(pts[i][0]), float(pts[i + 1][1]) - float(pts[i][1])))
+        if cum_s[-1] < 1.0:
+            return cum_s, None
+        pts_ext = list(pts) + (list(pts[1:]) if looping else [])
+        yaws = []
+        lens = []
+        for i in range(len(pts_ext) - 1):
+            dx = float(pts_ext[i + 1][0]) - float(pts_ext[i][0])
+            dy = float(pts_ext[i + 1][1]) - float(pts_ext[i][1])
+            seg_l = math.hypot(dx, dy)
+            yaws.append(math.atan2(dy, dx))
+            lens.append(seg_l)
+        max_steps = (n - 1) if looping else len(yaws)
+        best = (0.0, 0, 0)
+        for i in range(n - 1):
+            ref = yaws[i]
+            acc = 0.0
+            j = i
+            limit = min(len(yaws), i + max_steps)
+            while j < limit:
+                diff = abs((yaws[j] - ref + math.pi) % (2.0 * math.pi) - math.pi)
+                if diff > math.radians(20.0):
+                    break
+                acc += lens[j]
+                j += 1
+            if acc > best[0]:
+                best = (acc, i, j)
+        acc, bi, bj = best
+        if acc < 1.0:
+            return cum_s, None
+        s_start = round(cum_s[bi % n], 2)
+        s_end = round(cum_s[bj % n], 2)
+        return cum_s, (s_start, s_end, round(acc, 2))
+
+    def _get_effective_overtake_zone_locked(self) -> tuple[float, float] | None:
+        cfg = self.nav_state.get("cfg") or {}
+        zs = float(cfg.get("overtake_zone_start_m", 0.0))
+        ze = float(cfg.get("overtake_zone_end_m", 0.0))
+        if zs > 0.0 or ze > 0.0:
+            return (zs, ze)
+        az = getattr(self, "_auto_straight_zone", None)
+        if az is not None:
+            return (float(az[0]), float(az[1]))
+        # Lazy compute from active nav path or saved route points
+        pts = self.nav_state.get("path") or self.route_state.get("points") or []
+        looping = bool(self.route_state.get("looping") or self.route_state.get("closed_loop"))
+        if len(pts) >= 3:
+            cum_s, az = self._compute_longest_straight_zone(pts, looping=looping)
+            self._route_cum_s = cum_s
+            self._auto_straight_zone = az
+            if az is not None:
+                return (float(az[0]), float(az[1]))
+        return None
+
+    def _project_pose_to_saved_route_s_locked(self, x: float, y: float) -> tuple[float | None, float]:
+        """Project (x, y) continuously onto original saved route_state['points'] (fixed s=0 origin).
+        Falls back to nav_state['path'] only when saved points are absent.
+        Immune to loop start rotation (points[index:] + points[:index]) and A* approach prefix.
+        """
+        saved_pts = self.route_state.get("points") or []
+        pts = saved_pts if len(saved_pts) >= 2 else (self.nav_state.get("path") or [])
+        if len(pts) < 2:
+            return None, 0.0
+        cum_s = 0.0
+        best_d2 = 1e18
+        best_s = 0.0
+        for i in range(len(pts) - 1):
+            x1, y1 = float(pts[i][0]), float(pts[i][1])
+            x2, y2 = float(pts[i + 1][0]), float(pts[i + 1][1])
+            dx, dy = x2 - x1, y2 - y1
+            seg_len2 = dx * dx + dy * dy
+            seg_len = math.sqrt(seg_len2)
+            t = 0.0
+            if seg_len2 > 1e-12:
+                t = max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / seg_len2))
+            px = x1 + t * dx
+            py = y1 + t * dy
+            d2 = (x - px) ** 2 + (y - py) ** 2
+            if d2 < best_d2:
+                best_d2 = d2
+                best_s = cum_s + t * seg_len
+            cum_s += seg_len
+        return best_s, cum_s
+
+    def _current_route_arc_s_locked(self, x: float, y: float) -> float | None:
+        s_val, _ = self._project_pose_to_saved_route_s_locked(x, y)
+        return s_val
+
+    @staticmethod
+    def _s_in_zone(s_m: float, z_start: float, z_end: float) -> bool:
+        if z_start <= z_end:
+            return z_start <= s_m <= z_end
+        # Wrap-around closed-loop zone (e.g. 15.89m -> 1.10m)
+        return (s_m >= z_start) or (s_m <= z_end)
+
+    def is_in_overtake_zone_locked(self, x: float | None = None, y: float | None = None) -> tuple[bool, float | None, tuple[float, float] | None]:
+        pts = self.nav_state.get("path") or self.route_state.get("points") or []
+        if len(pts) < 3:
+            return (not bool(self.nav_state.get("active"))), None, None
+        zone = self._get_effective_overtake_zone_locked()
+        if zone is None:
+            return False, None, None
+        if x is None or y is None:
+            if not self.pose.get("available"):
+                return False, None, zone
+            x, y = float(self.pose["x"]), float(self.pose["y"])
+        s_m = self._current_route_arc_s_locked(x, y)
+        if s_m is None:
+            return False, None, zone
+        return self._s_in_zone(s_m, zone[0], zone[1]), s_m, zone
+
+    def _is_route2_active_locked(self) -> bool:
+        routes = getattr(self, "_map_routes", None) or []
+        act_id = str(getattr(self, "_active_route_id", "") or self.route_state.get("active_route_id") or "").strip()
+        act_name = str(self.route_state.get("active_route_name") or "").strip()
+        if len(routes) >= 2:
+            if act_id and act_id == str(routes[1].get("id") or "").strip():
+                return True
+            if act_id and act_id == str(routes[0].get("id") or "").strip():
+                return False
+        low_name = act_name.lower().replace(" ", "")
+        low_id = act_id.lower().replace(" ", "")
+        for token in ("路线2", "route2", "route_2", "超车绕行"):
+            if token in low_name or token in low_id:
+                return True
+        return False
+
+    @staticmethod
+    def _route_s_diff(s_a: float, s_b: float, total_s: float, looping: bool) -> float:
+        d = abs(s_a - s_b)
+        if looping and total_s > 0.5:
+            d = min(d, abs(total_s - d))
+        return d
+
+    def should_run_overtake_detector(self) -> bool:
+        with self.lock:
+            if not bool((self.nav_state.get("cfg") or {}).get("overtake_enabled", True)):
+                return False
+            in_zone, _, _ = self.is_in_overtake_zone_locked()
+            return in_zone
+
+    def update_green_car_detection(self, det: dict) -> None:
+        if not isinstance(det, dict):
+            return
+        with self.lock:
+            self._green_car_det = dict(det)
+
     def update_traffic_light_detection(self, det: dict) -> None:
         if not isinstance(det, dict):
             return
@@ -581,12 +897,17 @@ class NavRouteMixin:
         self.nav_state["state"] = state
         if state not in ("IDLE", "ARRIVED"):
             self._record_stop_event_locked(state, reason, detail=detail)
-        elif state == "ARRIVED" and hasattr(self, "announcer"):
-            self.announcer.announce("nav_arrived")
+            ev_tag = "OBS" if state == "OBSTACLE_STOP" else "SAFETY"
+            self.push_event_log("error", ev_tag, f"{state}: {reason}")
+        elif state == "ARRIVED":
+            self.push_event_log("ok", "NAV", f"已到达目的地: {reason}")
+            if hasattr(self, "announcer"):
+                self._queue_voice_locked("nav_arrived")
 
     def cancel_nav(self, reason="用户取消导航"):
         with self.lock:
             self._cancel_nav_locked(reason, stop_uart=True)
+            self.push_event_log("info", "NAV", f"导航已停止: {reason}")
             self.nav_state.update(goal=None, path=[], dist_m=0.0, alpha_deg=0.0, front_min_m=None)
             self.nav_state["path_seq"] += 1
             return {"ok": True, **self.get_nav_slim()}
@@ -659,6 +980,7 @@ class NavRouteMixin:
                     "last_voice_ts": vsnap.get("last_voice_ts", 0.0),
                     "voice_device": vsnap.get("voice_device", "none"),
                     "tl_stopline_half_width_m": float(self.nav_state["cfg"].get("tl_stopline_half_width_m", 0.80)),
+                    "event_logs": self.get_event_logs(limit=60),
                     "relocalizing": self.relocalizing,
                     "relocalize_msg": self.relocalize_msg}
 
@@ -723,6 +1045,7 @@ class NavRouteMixin:
         if self._expo_backend and not preview:
             if (not self.keepout_meta.get("available") or not self.nav_state["cfg"]["use_keepout"]
                     or time.monotonic() - self.last_scan_ts > 1.0 or not self.scan_points):
+                self.push_event_log("error", "NAV", "拒绝启动巡航: 实车循迹需要有效禁行区和近期雷达数据")
                 return {"ok": False, "error": "实车循迹需要有效禁行区和近期雷达数据"}
         self._reset_nav_pid()
         self._nav_wp_idx = 0
@@ -742,8 +1065,27 @@ class NavRouteMixin:
         self.route_state.update(looping=loop_start is not None and not preview, lap=int(loop_start is not None and not preview))
         if not preview:
             self.uart_mon.periodic_stop()
-            if hasattr(self, "announcer"):
-                self.announcer.announce("nav_start")
+            mode_cn = "循环巡航" if loop_start is not None else "单程导航"
+            r_len = float(self.route_state.get("length_m", 0.0)) if loop_start is not None else 0.0
+            extra = f" / {r_len:.2f}m" if r_len > 0 else ""
+            self.push_event_log("ok", "NAV", f"开始{mode_cn}: {len(path)} 航点{extra}")
+            _r2_cfg = self.nav_state.get("cfg") or {}
+            if (
+                self._is_route2_active_locked()
+                and bool(_r2_cfg.get("r2_special_enabled", True))
+                and bool(_r2_cfg.get("r2_start_voice_enabled", True))
+            ):
+                _r2_delay = max(0.0, float(_r2_cfg.get("r2_start_voice_delay_s", 7.0)))
+                if _r2_delay > 0.0:
+                    self._r2_start_voice_due_t = time.monotonic() + _r2_delay
+                    self._r2_start_voice_done = False
+                else:
+                    self._r2_start_voice_due_t = 0.0
+                    self._r2_start_voice_done = True
+                    if hasattr(self, "announcer"):
+                        threading.Thread(target=self.announcer.announce, args=("route2_start",), daemon=True).start()
+            elif hasattr(self, "announcer"):
+                threading.Thread(target=self.announcer.announce, args=("nav_start",), daemon=True).start()
         self.nav_state.update(
             active=not preview, state="PREVIEW" if preview else "NAVIGATING",
             msg=msg or ("路径预览（零速）" if preview else "正在导航"),
@@ -792,15 +1134,190 @@ class NavRouteMixin:
         closed = len(points) >= 4 and math.dist(points[0], points[-1]) <= 1.2
         return {"points": points, "length_m": length, "closed_loop": closed}
 
-    def _load_saved_route(self):
+    def _route_storage_path(self, map_id: str | None = None) -> Path:
+        mid = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(map_id or self._current_tl_map_id())).strip("._") or "default"
+        return self._routes_dir / f"{mid}.json"
+
+    def _route_summaries_locked(self) -> list[dict]:
+        return [
+            {
+                "id": str(rt["id"]),
+                "name": str(rt["name"]),
+                "length_m": float(rt.get("length_m", 0.0)),
+                "closed_loop": bool(rt.get("closed_loop", False)),
+                "count": len(rt.get("points") or []),
+                "saved_at": str(rt.get("saved_at", "")),
+            }
+            for rt in self._map_routes
+        ]
+
+    @staticmethod
+    def _sanitize_special_zones(raw_zones) -> list[dict]:
+        zones: list[dict] = []
+        if not isinstance(raw_zones, list):
+            return zones
+        seen: set[str] = set()
+        for idx, z in enumerate(raw_zones, 1):
+            if not isinstance(z, dict):
+                continue
+            st = z.get("start")
+            ed = z.get("end")
+            if not isinstance(st, dict) or not isinstance(ed, dict):
+                continue
+            try:
+                sx, sy = _as_float(st.get("x")), _as_float(st.get("y"))
+                ex, ey = _as_float(ed.get("x")), _as_float(ed.get("y"))
+                sr = round(_clamp(_as_float(st.get("radius_m", 0.35)), 0.10, 1.50), 3)
+                er = round(_clamp(_as_float(ed.get("radius_m", 0.40)), 0.10, 1.50), 3)
+            except (TypeError, ValueError):
+                continue
+            zid = str(z.get("id") or f"zone_{idx}").strip()[:32] or f"zone_{idx}"
+            while zid in seen:
+                idx += 1
+                zid = f"zone_{idx}"
+            seen.add(zid)
+            ztype = str(z.get("type") or "force_left_full").strip()
+            if ztype not in ("force_left_full",):
+                ztype = "force_left_full"
+            zones.append({
+                "id": zid,
+                "type": ztype,
+                "start": {"x": round(sx, 3), "y": round(sy, 3), "radius_m": sr},
+                "end": {"x": round(ex, 3), "y": round(ey, 3), "radius_m": er},
+            })
+        return zones
+
+    def _sync_active_route_locked(self, mid: str) -> None:
+        chosen = None
+        if self._active_route_id:
+            for rt in self._map_routes:
+                if rt["id"] == self._active_route_id:
+                    chosen = rt
+                    break
+        if chosen is None and self._map_routes:
+            chosen = self._map_routes[0]
+            self._active_route_id = chosen["id"]
+        self._active_special_zone_id = None
+        self._special_zone_cooldown_ids = set()
+        self._virtual_obs_map = None
+        self._overtake_logged_active = False
+        if hasattr(self, "nav_state"):
+            self.nav_state["special_zone"] = None
+        if chosen is None:
+            self._active_route_id = ""
+            self.route_state.update(
+                recording=False, points=[], length_m=0.0,
+                closed_loop=False, looping=False, lap=0, saved_at="",
+                map_id=mid, active_route_id="", active_route_name="",
+                routes=[], special_zones=[],
+            )
+        else:
+            pts = [[_as_float(x), _as_float(y)] for x, y in chosen.get("points") or []]
+            sz = self._sanitize_special_zones(chosen.get("special_zones"))
+            chosen["special_zones"] = sz
+            self.route_state.update(
+                self._route_info(pts),
+                recording=False,
+                looping=False,
+                lap=0,
+                saved_at=str(chosen.get("saved_at", "")),
+                map_id=mid,
+                active_route_id=chosen["id"],
+                active_route_name=chosen["name"],
+                routes=self._route_summaries_locked(),
+                special_zones=deepcopy(sz),
+            )
+        self._route_cum_s = []
+        self._auto_straight_zone = None
+        self._overtake_zone_logged = None
+        if self.route_state.get("points"):
+            self._route_cum_s, self._auto_straight_zone = self._compute_longest_straight_zone(
+                self.route_state["points"], looping=bool(self.route_state.get("closed_loop"))
+            )
+        self.route_state["seq"] += 1
+
+    def reload_routes_for_current_map(self) -> dict:
+        with self.lock:
+            mid = self._current_tl_map_id()
+            self._load_map_routes_locked(mid)
+            return self.get_route_snapshot()
+
+    def get_route_for_cad_bind(self, route_id: str = "") -> tuple[dict | None, int | None, str]:
+        with self.lock:
+            mid = self._current_tl_map_id()
+            rid = str(route_id or self._active_route_id or "").strip()
+            for idx, rt in enumerate(self._map_routes):
+                if (not rid) or str(rt.get("id") or "") == rid:
+                    return deepcopy(rt), idx, mid
+            return None, None, mid
+
+    def _save_map_routes_locked(self, mid: str) -> None:
+        target = self._route_storage_path(mid)
+        if not self._map_routes:
+            target.unlink(missing_ok=True)
+            return
+        payload = {
+            "map_id": mid,
+            "active_route_id": self._active_route_id,
+            "routes": self._map_routes,
+        }
+        tmp_path = None
         try:
-            saved = json.loads(self._route_file.read_text(encoding="utf-8"))
-            points = [[_as_float(x), _as_float(y)] for x, y in saved["points"]]
-            self.route_state.update(self._route_info(points), saved_at=str(saved.get("saved_at", "")))
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
-            self.get_logger().warning(f"读取展示路线失败: {exc}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, encoding="utf-8", delete=False) as stream:
+                tmp_path = Path(stream.name)
+                json.dump(payload, stream, indent=2, ensure_ascii=False)
+            tmp_path.replace(target)
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+
+    def _load_saved_route(self, map_id: str | None = None):
+        mid = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(map_id or self._current_tl_map_id())).strip("._") or "default"
+        rfile = self._route_storage_path(mid)
+        src_file = rfile if rfile.is_file() else (
+            self._legacy_route_file if (mid == "map_20261222_155110" and self._legacy_route_file.is_file()) else None
+        )
+        with self.lock:
+            self._map_routes = []
+            self._active_route_id = ""
+            if src_file is not None:
+                try:
+                    saved = json.loads(src_file.read_text(encoding="utf-8"))
+                    if isinstance(saved, dict) and isinstance(saved.get("routes"), list):
+                        for idx, rt in enumerate(saved["routes"]):
+                            pts = [[_as_float(x), _as_float(y)] for x, y in (rt.get("points") or [])]
+                            if len(pts) < 2:
+                                continue
+                            info = self._route_info(pts)
+                            self._map_routes.append({
+                                "id": str(rt.get("id") or f"rt_{idx+1}"),
+                                "name": str(rt.get("name") or f"路线{idx+1}"),
+                                "closed_loop": info["closed_loop"],
+                                "length_m": info["length_m"],
+                                "saved_at": str(rt.get("saved_at", "")),
+                                "points": info["points"],
+                                "special_zones": self._sanitize_special_zones(rt.get("special_zones")),
+                            })
+                        self._active_route_id = str(saved.get("active_route_id") or "")
+                    elif isinstance(saved, dict) and isinstance(saved.get("points"), list):
+                        pts = [[_as_float(x), _as_float(y)] for x, y in saved["points"]]
+                        if len(pts) >= 2:
+                            info = self._route_info(pts)
+                            self._map_routes.append({
+                                "id": "default",
+                                "name": "默认路线",
+                                "closed_loop": info["closed_loop"],
+                                "length_m": info["length_m"],
+                                "saved_at": str(saved.get("saved_at", "")),
+                                "points": info["points"],
+                                "special_zones": self._sanitize_special_zones(saved.get("special_zones")),
+                            })
+                            self._active_route_id = "default"
+                except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+                    if hasattr(self, "get_logger"):
+                        self.get_logger().warning(f"读取地图({mid})路线失败: {exc}")
+            self._sync_active_route_locked(mid)
 
     def _maybe_record_route_point(self):
         with self.lock:
@@ -819,6 +1336,15 @@ class NavRouteMixin:
         with self.lock:
             return {"ok": True, **deepcopy(self.route_state)}
 
+    def get_route_list(self):
+        with self.lock:
+            return {
+                "ok": True,
+                "map_id": str(self.route_state.get("map_id") or self._current_tl_map_id()),
+                "active_route_id": self._active_route_id,
+                "routes": self._route_summaries_locked(),
+            }
+
     def start_route_record(self):
         with self.lock:
             reason = self._nav_block_reason_locked()
@@ -831,7 +1357,8 @@ class NavRouteMixin:
             self._maybe_record_route_point()
             return self.get_route_snapshot()
 
-    def stop_route_record(self):
+    def stop_route_record(self, body: dict | None = None):
+        body = body if isinstance(body, dict) else {}
         with self.lock:
             points = self.route_state["points"]
             if not self.route_state["recording"] or len(points) < 3:
@@ -840,37 +1367,216 @@ class NavRouteMixin:
             for a, b, c in zip(points, points[1:], points[2:]):
                 smooth.append([round(0.2 * x + 0.6 * y + 0.2 * z, 3) for x, y, z in zip(a, b, c)])
             smooth.append(points[-1])
-            data = self._route_info(smooth)
-            data["saved_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            tmp_path = None
+            info = self._route_info(smooth)
+            mid = self._current_tl_map_id()
+            existing_names = {str(r.get("name", "")) for r in self._map_routes}
+            req_name = str(body.get("name") or "").strip()[:32]
+            if not req_name:
+                n = len(self._map_routes) + 1
+                while f"路线{n}" in existing_names:
+                    n += 1
+                req_name = f"路线{n}"
+            req_id = str(body.get("route_id") or "").strip()
+            if not req_id:
+                req_id = f"rt_{int(time.time() * 1000)}"
+            existing_zones = []
+            for rt in self._map_routes:
+                if rt["id"] == req_id:
+                    existing_zones = self._sanitize_special_zones(rt.get("special_zones"))
+                    break
+            new_entry = {
+                "id": req_id,
+                "name": req_name,
+                "closed_loop": info["closed_loop"],
+                "length_m": info["length_m"],
+                "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "points": info["points"],
+                "special_zones": existing_zones,
+            }
+            replaced = False
+            for idx, rt in enumerate(self._map_routes):
+                if rt["id"] == req_id:
+                    self._map_routes[idx] = new_entry
+                    replaced = True
+                    break
+            if not replaced:
+                self._map_routes.append(new_entry)
+            self._active_route_id = req_id
             try:
-                self._route_file.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(mode="w", dir=self._route_file.parent, encoding="utf-8", delete=False) as stream:
-                    tmp_path = Path(stream.name)
-                    json.dump(data, stream, indent=2)
-                tmp_path.replace(self._route_file)
+                self._save_map_routes_locked(mid)
             except OSError as exc:
                 return {"ok": False, "error": f"保存路线失败: {exc}"}
-            finally:
-                if tmp_path is not None:
-                    tmp_path.unlink(missing_ok=True)
-            self.route_state.update(data, recording=False)
+            self._sync_active_route_locked(mid)
+            self.push_event_log("ok", "NAV", f"已保存新路线: {req_name} ({len(info['points'])} 点 / {info['length_m']:.2f}m)")
+            return self.get_route_snapshot()
+
+    def select_route(self, body: dict | None = None):
+        body = body if isinstance(body, dict) else {}
+        rid = str(body.get("route_id") or body.get("id") or "").strip()
+        with self.lock:
+            if self.nav_state["active"]:
+                return {"ok": False, "error": "请先停止当前巡航再切换路线"}
+            if self.route_state.get("recording"):
+                return {"ok": False, "error": "正在采集路线，请先结束保存"}
+            target = next((rt for rt in self._map_routes if rt["id"] == rid), None)
+            if target is None:
+                return {"ok": False, "error": f"未找到路线: {rid}"}
+            mid = self._current_tl_map_id()
+            self._active_route_id = rid
+            self._sync_active_route_locked(mid)
+            try:
+                self._save_map_routes_locked(mid)
+            except OSError:
+                pass
+            self.push_event_log("info", "NAV", f"已切换巡航路线: {target['name']} ({len(target['points'])} 点 / {target['length_m']:.2f}m)")
+            return self.get_route_snapshot()
+
+    def add_special_zone(self, body: dict | None = None):
+        body = body if isinstance(body, dict) else {}
+        with self.lock:
+            active_rt = None
+            for rt in self._map_routes:
+                if rt["id"] == self._active_route_id:
+                    active_rt = rt
+                    break
+            if active_rt is None:
+                return {"ok": False, "error": "当前地图暂无激活路线，请先采集或选择路线"}
+            st = body.get("start") if isinstance(body.get("start"), dict) else {}
+            ed = body.get("end") if isinstance(body.get("end"), dict) else {}
+            try:
+                sx = _as_float(st.get("x", body.get("start_x")))
+                sy = _as_float(st.get("y", body.get("start_y")))
+                ex = _as_float(ed.get("x", body.get("end_x")))
+                ey = _as_float(ed.get("y", body.get("end_y")))
+                sr = round(_clamp(_as_float(st.get("radius_m", body.get("start_radius_m", 0.35))), 0.10, 1.50), 3)
+                er = round(_clamp(_as_float(ed.get("radius_m", body.get("end_radius_m", 0.40))), 0.10, 1.50), 3)
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "区间起点或终点坐标无效"}
+            if math.hypot(ex - sx, ey - sy) < 0.15:
+                return {"ok": False, "error": "起点与终点距离过近（至少 0.15m）"}
+            zones = self._sanitize_special_zones(active_rt.get("special_zones"))
+            used_ids = {z["id"] for z in zones}
+            idx = len(zones) + 1
+            while f"zone_{idx}" in used_ids:
+                idx += 1
+            zid = str(body.get("id") or f"zone_{idx}").strip()[:32] or f"zone_{idx}"
+            if zid in used_ids:
+                zid = f"zone_{idx}"
+            item = {
+                "id": zid,
+                "type": "force_left_full",
+                "start": {"x": round(sx, 3), "y": round(sy, 3), "radius_m": sr},
+                "end": {"x": round(ex, 3), "y": round(ey, 3), "radius_m": er},
+            }
+            zones.append(item)
+            active_rt["special_zones"] = zones
+            mid = str(self.route_state.get("map_id") or self._current_tl_map_id())
+            try:
+                self._save_map_routes_locked(mid)
+            except OSError as exc:
+                return {"ok": False, "error": f"保存区间失败: {exc}"}
+            self.route_state["special_zones"] = deepcopy(zones)
             self.route_state["seq"] += 1
-            self._nav_generation += 1
+            self.push_event_log("info", "NAV", f"新增强制左打满区间 {zid}: ({sx:.2f},{sy:.2f}) -> ({ex:.2f},{ey:.2f})")
+            return {"ok": True, "item": item, "special_zones": deepcopy(zones), "route": deepcopy(self.route_state)}
+
+    def delete_special_zone(self, body: dict | None = None):
+        body = body if isinstance(body, dict) else {}
+        zid = str(body.get("id") or "").strip()
+        with self.lock:
+            active_rt = None
+            for rt in self._map_routes:
+                if rt["id"] == self._active_route_id:
+                    active_rt = rt
+                    break
+            if active_rt is None:
+                return {"ok": False, "error": "当前无激活路线"}
+            zones = self._sanitize_special_zones(active_rt.get("special_zones"))
+            if not zones:
+                return {"ok": False, "error": "当前路线暂无强制左打满区间"}
+            removed = None
+            if zid == "last" or not zid:
+                removed = zones.pop()
+            else:
+                kept = []
+                for z in zones:
+                    if z["id"] == zid and removed is None:
+                        removed = z
+                    else:
+                        kept.append(z)
+                zones = kept
+            if removed is None:
+                return {"ok": False, "error": f"未找到区间: {zid}"}
+            active_rt["special_zones"] = zones
+            if self._active_special_zone_id == removed["id"]:
+                self._active_special_zone_id = None
+                self.nav_state["special_zone"] = None
+            self._special_zone_cooldown_ids.discard(removed["id"])
+            mid = str(self.route_state.get("map_id") or self._current_tl_map_id())
+            try:
+                self._save_map_routes_locked(mid)
+            except OSError as exc:
+                return {"ok": False, "error": f"删除区间失败: {exc}"}
+            self.route_state["special_zones"] = deepcopy(zones)
+            self.route_state["seq"] += 1
+            self.push_event_log("info", "NAV", f"已删除强制左打满区间 {removed['id']}")
+            return {"ok": True, "removed": removed, "special_zones": deepcopy(zones), "route": deepcopy(self.route_state)}
+
+    def clear_special_zones(self):
+        with self.lock:
+            active_rt = None
+            for rt in self._map_routes:
+                if rt["id"] == self._active_route_id:
+                    active_rt = rt
+                    break
+            if active_rt is None:
+                return {"ok": False, "error": "当前无激活路线"}
+            active_rt["special_zones"] = []
+            self._active_special_zone_id = None
+            self._special_zone_cooldown_ids = set()
+            self._virtual_obs_map = None
+            self._overtake_logged_active = False
+            self.nav_state["special_zone"] = None
+            mid = str(self.route_state.get("map_id") or self._current_tl_map_id())
+            try:
+                self._save_map_routes_locked(mid)
+            except OSError as exc:
+                return {"ok": False, "error": f"清空区间失败: {exc}"}
+            self.route_state["special_zones"] = []
+            self.route_state["seq"] += 1
+            self.push_event_log("info", "NAV", "已清空当前路线全部强制左打满区间")
+            return {"ok": True, "special_zones": [], "route": deepcopy(self.route_state)}
+
+    def delete_route(self, body: dict | None = None):
+        body = body if isinstance(body, dict) else {}
+        with self.lock:
+            if self.nav_state["active"]:
+                return {"ok": False, "error": "请先停止当前巡航再删除路线"}
+            rid = str(body.get("route_id") or body.get("id") or self._active_route_id or "").strip()
+            mid = self._current_tl_map_id()
+            if body.get("all") is True:
+                self._map_routes = []
+                self._active_route_id = ""
+                removed_name = "全部路线"
+            else:
+                target = next((rt for rt in self._map_routes if rt["id"] == rid), None)
+                if target is None:
+                    self._sync_active_route_locked(mid)
+                    return self.get_route_snapshot()
+                removed_name = str(target.get("name", rid))
+                self._map_routes = [rt for rt in self._map_routes if rt["id"] != rid]
+                if self._active_route_id == rid:
+                    self._active_route_id = self._map_routes[0]["id"] if self._map_routes else ""
+            try:
+                self._save_map_routes_locked(mid)
+            except OSError as exc:
+                return {"ok": False, "error": f"删除路线失败: {exc}"}
+            self._sync_active_route_locked(mid)
+            self.push_event_log("info", "NAV", f"已删除路线: {removed_name}")
             return self.get_route_snapshot()
 
     def clear_route(self):
-        with self.lock:
-            if self.route_state["looping"]:
-                self.cancel_nav("已停止巡航")
-            try:
-                self._route_file.unlink(missing_ok=True)
-            except OSError as exc:
-                return {"ok": False, "error": f"清除路线失败: {exc}"}
-            self.route_state.update(recording=False, points=[], length_m=0.0, closed_loop=False, lap=0, saved_at="")
-            self.route_state["seq"] += 1
-            self._nav_generation += 1
-            return self.get_route_snapshot()
+        return self.delete_route({})
 
     def start_route_loop(self, body):
         preview = body.get("dry_run") is True
@@ -883,9 +1589,12 @@ class NavRouteMixin:
             with self.lock:
                 reason = self._nav_block_reason_locked()
                 if reason or self.nav_state["active"] or (self._drive_active and not preview):
-                    return {"ok": False, "error": reason or "请先停止当前驾驶"}
+                    err_m = reason or "请先停止当前驾驶"
+                    self.push_event_log("error", "NAV", f"拒绝启动巡航: {err_m}")
+                    return {"ok": False, "error": err_m}
                 if len(self.route_state["points"]) < 3:
-                    return {"ok": False, "error": "未采集到有效路线"}
+                    self.push_event_log("warn", "NAV", "拒绝启动巡航: 当前地图暂无绑定路线，请先采集")
+                    return {"ok": False, "error": "当前地图暂无绑定路线，请先采集"}
                 points = deepcopy(self.route_state["points"])
                 generation, meta = self._nav_generation, self.map_meta
                 keepout = self.nav_state["cfg"]["use_keepout"]
@@ -924,7 +1633,45 @@ class NavRouteMixin:
         finally:
             self._nav_plan_lock.release()
 
-    def _project_and_lookahead_locked(self, path, x, y, yaw, looping):
+    def _is_static_wall_world(self, wx: float, wy: float, cell_pad: int = 2) -> bool:
+        grid = getattr(self, "map_raw", None)
+        meta = getattr(self, "map_meta", None) or {}
+        if grid is None or not meta.get("available") or float(meta.get("resolution", 0.0)) <= 0.0:
+            return False
+        try:
+            col, row = _world_to_cells(meta, wx, wy)
+            c, r = int(col), int(row)
+            h, w = grid.shape
+            r0 = max(0, r - cell_pad)
+            r1 = min(h, r + cell_pad + 1)
+            c0 = max(0, c - cell_pad)
+            c1 = min(w, c + cell_pad + 1)
+            if r0 < r1 and c0 < c1:
+                return bool((grid[r0:r1, c0:c1] >= 65).any())
+        except Exception:
+            return False
+        return False
+
+    def _is_keepout_blocked_world(self, wx: float, wy: float, margin_m: float = 0.0) -> bool:
+        mask = getattr(self, "keepout_raw", None)
+        mask_meta = getattr(self, "keepout_meta", None) or {}
+        if mask is None or not mask_meta.get("available") or float(mask_meta.get("resolution", 0.0)) <= 0.0:
+            return False
+        try:
+            h, w = mask.shape
+            pts = [(wx, wy)]
+            if margin_m > 1e-3:
+                pts.extend([(wx + margin_m, wy), (wx - margin_m, wy), (wx, wy + margin_m), (wx, wy - margin_m)])
+            for px_w, py_w in pts:
+                col, row = _world_to_cells(mask_meta, px_w, py_w)
+                c, r = int(col), int(row)
+                if 0 <= r < h and 0 <= c < w and mask[r, c] >= 65:
+                    return True
+        except Exception:
+            return False
+        return False
+
+    def _project_and_lookahead_locked(self, path, x, y, yaw, looping, lateral_offset_m: float = 0.0):
         """Project (x, y) onto nearest path segment, advance index/lap, and interpolate continuous lookahead."""
         n = len(path)
         if n == 0:
@@ -1004,6 +1751,13 @@ class NavRouteMixin:
             ratio = remaining / seg_rem
             tx = px + ratio * (float(path[nxt][0]) - px)
             ty = py + ratio * (float(path[nxt][1]) - py)
+            if abs(lateral_offset_m) > 1e-4:
+                seg_yaw = math.atan2(float(path[nxt][1]) - py, float(path[nxt][0]) - px)
+                tx += -math.sin(seg_yaw) * lateral_offset_m
+                ty += math.cos(seg_yaw) * lateral_offset_m
+                ox = best_proj[0] - math.sin(best_yaw) * lateral_offset_m
+                oy = best_proj[1] + math.cos(best_yaw) * lateral_offset_m
+                best_d = math.hypot(x - ox, y - oy)
             return [tx, ty], best_d, best_yaw
 
         remaining -= seg_rem
@@ -1018,21 +1772,66 @@ class NavRouteMixin:
             seg_len = math.hypot(bx - ax, by - ay)
             if seg_len >= remaining and seg_len > 1e-6:
                 ratio = remaining / seg_len
-                return [ax + ratio * (bx - ax), ay + ratio * (by - ay)], best_d, best_yaw
+                tx, ty = ax + ratio * (bx - ax), ay + ratio * (by - ay)
+                if abs(lateral_offset_m) > 1e-4:
+                    seg_yaw = math.atan2(by - ay, bx - ax)
+                    tx += -math.sin(seg_yaw) * lateral_offset_m
+                    ty += math.cos(seg_yaw) * lateral_offset_m
+                    ox = best_proj[0] - math.sin(best_yaw) * lateral_offset_m
+                    oy = best_proj[1] + math.cos(best_yaw) * lateral_offset_m
+                    best_d = math.hypot(x - ox, y - oy)
+                return [tx, ty], best_d, best_yaw
             remaining -= seg_len
             idx = nxt
             steps += 1
-        return [float(path[idx][0]), float(path[idx][1])], best_d, best_yaw
+        tx, ty = float(path[idx][0]), float(path[idx][1])
+        if abs(lateral_offset_m) > 1e-4:
+            tx += -math.sin(best_yaw) * lateral_offset_m
+            ty += math.cos(best_yaw) * lateral_offset_m
+            ox = best_proj[0] - math.sin(best_yaw) * lateral_offset_m
+            oy = best_proj[1] + math.cos(best_yaw) * lateral_offset_m
+            best_d = math.hypot(x - ox, y - oy)
+        return [tx, ty], best_d, best_yaw
+
+    def _queue_voice_locked(self, key: str) -> None:
+        if not hasattr(self, "announcer"):
+            return
+        if getattr(self, "_defer_voice", False):
+            pv = getattr(self, "_pending_voices", None)
+            if pv is None:
+                self._pending_voices = [key]
+            else:
+                pv.append(key)
+        else:
+            self.announcer.announce(key)
+
+    def _flush_pending_voices(self) -> None:
+        if not hasattr(self, "announcer"):
+            return
+        pv = getattr(self, "_pending_voices", None)
+        if not pv:
+            return
+        keys = list(pv)
+        pv.clear()
+        for k in keys:
+            try:
+                self.announcer.announce(k)
+            except Exception:
+                pass
 
     def _nav_control_tick(self):
         with self.lock:
             if not self.nav_state["active"]:
                 return
+            self._defer_voice = True
             try:
                 self._run_nav_tick_locked(time.monotonic())
             except Exception as exc:
                 self.get_logger().error(f"导航控制失败: {exc}")
                 self._finish_nav_locked("ERROR", "导航控制异常，已停止")
+            finally:
+                self._defer_voice = False
+        self._flush_pending_voices()
 
     def _run_nav_tick_locked(self, now):
         reason = self._nav_block_reason_locked()
@@ -1048,10 +1847,15 @@ class NavRouteMixin:
             if 5.0 < vv < low_v_thr:
                 if not getattr(self, "_low_batt_since", 0.0):
                     self._low_batt_since = now
-                elif (now - self._low_batt_since) >= 3.0 and hasattr(self, "announcer"):
-                    self.announcer.announce("low_battery")
+                elif (now - self._low_batt_since) >= 3.0:
+                    if not getattr(self, "_low_batt_logged", False):
+                        self._low_batt_logged = True
+                        self.push_event_log("warn", "SAFETY", f"底盘电量较低: {vv:.2f}V < {low_v_thr:.1f}V")
+                    if hasattr(self, "announcer"):
+                        self._queue_voice_locked("low_battery")
             else:
                 self._low_batt_since = 0.0
+                self._low_batt_logged = False
         except Exception:
             pass
         looping = self.route_state["looping"]
@@ -1062,36 +1866,147 @@ class NavRouteMixin:
             self._finish_nav_locked("ARRIVED", "已抵达目标")
             return
 
+        # Route 2 start hold: stay stationary (vx=0, START_WAIT) for r2_start_voice_delay_s, then announce & depart
+        if (
+            bool(cfg.get("r2_special_enabled", True))
+            and bool(cfg.get("r2_start_voice_enabled", True))
+            and self._is_route2_active_locked()
+            and (not getattr(self, "_r2_start_voice_done", True))
+            and float(getattr(self, "_r2_start_voice_due_t", 0.0)) > 0.0
+        ):
+            _start_remain = float(self._r2_start_voice_due_t) - now
+            if _start_remain > 0.0:
+                self._behind_frames = 0
+                steer_zero = int(cfg.get("steer_center_cmd", -400))
+                result = self.uart_mon.send_structured(0, 0, 0, 0, steer_zero)
+                if not result.get("ok"):
+                    self._finish_nav_locked("UART_ERROR", "串口发送失败，已停止导航")
+                    return
+                self._drive_active = True
+                self._last_drive_mono = now
+                nav.update(
+                    state="START_WAIT",
+                    vx=0,
+                    steer=steer_zero,
+                    msg=f"路线2启动原地等待 · 剩余 {_start_remain:.1f}s 后播报出发",
+                )
+                return
+            self._r2_start_voice_done = True
+            self._r2_start_voice_due_t = 0.0
+            self._queue_voice_locked("route2_start")
+            self.push_event_log(
+                "ok",
+                "SPECIAL_POINT",
+                f"路线2启动原地等待满 {float(cfg.get('r2_start_voice_delay_s', 7.0)):.1f}s，播报开启自动巡航并出发",
+            )
+            if nav.get("state") == "START_WAIT":
+                nav["state"] = "NAVIGATING"
+
         scan_timeout_s = float(cfg.get("scan_timeout_s", 1.0))
-        obs_enabled = bool(cfg.get("obs_enabled", True)) and float(cfg.get("stop_dist_m", 0.25)) > 0.0
-        stop_dist_m = float(cfg.get("stop_dist_m", 0.25))
+        obs_stop_dist_m = float(cfg.get("obs_stop_dist_m", cfg.get("stop_dist_m", 0.35)))
+        obs_enabled = bool(cfg.get("obs_enabled", True)) and obs_stop_dist_m > 0.0
         obs_min_r = float(cfg.get("obs_min_range_m", 0.06))
-        tan_half = math.tan(math.radians(float(cfg.get("obs_half_angle_deg", 35.0))))
+        robot_width_m = float(cfg.get("robot_width_m", 0.30))
+        lidar_to_front_m = float(cfg.get("lidar_to_front_m", 0.40))
+        obs_lat_margin_m = float(cfg.get("obs_lat_margin_m", 0.03))
+        obs_ignore_static_wall = bool(cfg.get("obs_ignore_static_wall", True))
+        rect_half_w = robot_width_m * 0.5 + obs_lat_margin_m
         obs_min_pts = int(cfg.get("obs_min_points", 3))
         obs_debounce = int(cfg.get("obs_debounce_frames", 3))
-        obs_auto_resume = bool(cfg.get("obs_auto_resume", False))
-        obs_pause_to = float(cfg.get("obs_pause_timeout_s", 8.0))
+        obs_auto_resume = bool(cfg.get("obs_auto_resume", True))
+        obs_pause_to = float(cfg.get("obs_pause_timeout_s", 10.0))
+        obs_detour_enabled = bool(cfg.get("obs_detour_enabled", True))
+        obs_detour_wait_s = float(cfg.get("obs_detour_wait_s", 2.5))
+        obs_detour_offset_m = float(cfg.get("obs_detour_offset_m", 0.50))
+        obs_detour_vx_scale = float(cfg.get("obs_detour_vx_scale", 0.65))
+        obs_detour_clear_s = float(cfg.get("obs_detour_clear_s", 0.5))
+        obs_detour_max_dist_m = float(cfg.get("obs_detour_max_dist_m", 2.2))
+        use_keepout = bool(cfg.get("use_keepout", True))
+
+        if not hasattr(self, "_detour_active"):
+            self._detour_active = False
+            self._virtual_obs_map = None
+            self._overtake_logged_active = False
+            self._detour_side = 0
+            self._detour_target_offset_m = 0.0
+            self._detour_offset_m = 0.0
+            self._detour_clear_since = 0.0
+            self._detour_last_ts = 0.0
 
         front = None
         nearest_pt = None
         hit_count = 0
+        wall_ignored_count = 0
+        hit_pts = []
+        cos_y_w, sin_y_w = math.cos(yaw), math.sin(yaw)
+        has_static_map = bool(
+            obs_ignore_static_wall
+            and getattr(self, "map_raw", None) is not None
+            and (getattr(self, "map_meta", None) or {}).get("available")
+        )
         scan_age = now - self.last_scan_ts
         if scan_age <= scan_timeout_s:
             for px, py in self.scan_points:
-                # scan_points are in laser_frame (x=-0.10m behind base_link) -> convert to base_link
-                lx = float(px) - 0.10
-                ly = float(py)
-                if lx <= 0.0 or abs(ly) > tan_half * lx:
+                fx = float(px)
+                fy = float(py)
+                if fx <= obs_min_r:
                     continue
-                d = math.hypot(lx, ly)
-                if d <= obs_min_r:
+                front_gap = fx - lidar_to_front_m
+                if front_gap <= 0.0:
                     continue
-                if front is None or d < front:
-                    front = d
-                    nearest_pt = (round(lx, 3), round(ly, 3))
-                if d <= stop_dist_m:
+                if abs(fy) > rect_half_w:
+                    continue
+                if has_static_map and front_gap <= obs_stop_dist_m:
+                    bx = fx - 0.10
+                    wx = x + cos_y_w * bx - sin_y_w * fy
+                    wy = y + sin_y_w * bx + cos_y_w * fy
+                    if self._is_static_wall_world(wx, wy, cell_pad=2):
+                        wall_ignored_count += 1
+                        continue
+                if front is None or front_gap < front:
+                    front = front_gap
+                    nearest_pt = (round(front_gap, 3), round(fy, 3))
+                if front_gap <= obs_stop_dist_m:
                     hit_count += 1
+                    hit_pts.append((fx, fy))
         nav["front_min_m"] = round(front, 3) if front is not None else None
+        if wall_ignored_count >= obs_min_pts and hit_count < obs_min_pts:
+            if (now - getattr(self, "_wall_log_mono", 0.0)) >= 5.0:
+                self._wall_log_mono = now
+                self.push_event_log("info", "OBS", f"忽略静态墙体点 {wall_ignored_count} 个，正常通行")
+        # Edge-graze geometric wall heuristic (when no static map matched): all hits in outer strip |py|>robot_width/2 on one side
+        if (
+            obs_ignore_static_wall
+            and (not has_static_map)
+            and obs_detour_enabled
+            and hit_count >= obs_min_pts
+            and (not self._detour_active)
+            and all(abs(hy) > robot_width_m * 0.5 for _, hy in hit_pts)
+        ):
+            all_right = all(hy < 0.0 for _, hy in hit_pts)
+            all_left = all(hy > 0.0 for _, hy in hit_pts)
+            fx_span = (max(hx for hx, _ in hit_pts) - min(hx for hx, _ in hit_pts)) if len(hit_pts) >= 2 else 0.0
+            if (all_right or all_left) and fx_span >= 0.08:
+                nudge_side = 1 if all_right else -1
+                nudge_off = min(0.30, obs_detour_offset_m)
+                opp_pts = sum(
+                    1 for px, py in self.scan_points
+                    if 0.0 <= float(px) <= (lidar_to_front_m + obs_stop_dist_m + 0.40)
+                    and ((0.20 <= float(py) <= 0.20 + nudge_off + 0.20) if nudge_side > 0 else (-(0.20 + nudge_off + 0.20) <= float(py) <= -0.20))
+                )
+                if opp_pts < obs_min_pts:
+                    self._detour_active = True
+                    self._detour_side = nudge_side
+                    self._detour_target_offset_m = nudge_side * nudge_off
+                    self._detour_clear_since = 0.0
+                    self._detour_last_ts = now
+                    self._detour_travel_m = 0.0
+                    self._detour_prev_xy = (x, y)
+                    self._detour_returning = False
+                    hit_count = 0
+                    self._obs_hit_frames = 0
+                    side_cn = "左" if nudge_side > 0 else "右"
+                    self.push_event_log("info", "DETOUR", f"贴墙避让: 边缘纵向墙面点，向{side_cn}轻微偏移 {self._detour_target_offset_m:+.2f}m")
 
         if obs_enabled:
             if scan_age > scan_timeout_s:
@@ -1101,17 +2016,30 @@ class NavRouteMixin:
                     detail={"scan_age_s": round(scan_age, 2), "timeout_s": scan_timeout_s},
                 )
                 return
+
             if hit_count >= obs_min_pts:
                 self._obs_hit_frames += 1
                 self._obs_clear_frames = 0
+                if self._detour_active and self._obs_hit_frames >= obs_debounce:
+                    self.push_event_log("warn", "OBS", f"绕行途中突发新障碍(净空 {front:.2f}m)，立即刹停")
+                    self._detour_active = False
+                    self._detour_side = 0
+                    self._virtual_obs_map = None
+                    self._overtake_logged_active = False
+                    self._detour_target_offset_m = 0.0
+                    self._detour_clear_since = 0.0
+                    self._obs_pause_since = now
+                    nav["state"] = "OBSTACLE_PAUSE"
             else:
                 self._obs_hit_frames = 0
-                if nav["state"] == "OBSTACLE_PAUSE" and (front is None or front > stop_dist_m + 0.10):
+                if nav["state"] == "OBSTACLE_PAUSE" and (front is None or front > obs_stop_dist_m + 0.15):
                     self._obs_clear_frames += 1
                     if self._obs_clear_frames >= 3:
                         nav["state"] = "NAVIGATING"
+                        self.push_event_log("ok", "OBS", "前方障碍物已清空，自动恢复巡航")
                         self._obs_pause_since = 0.0
                         self._obs_clear_frames = 0
+                        self._nav_prev_ts = 0.0
                 else:
                     self._obs_clear_frames = 0
 
@@ -1123,48 +2051,338 @@ class NavRouteMixin:
                     "nearest_xy": nearest_pt,
                     "hit_points": hit_count,
                     "streak_frames": self._obs_hit_frames,
-                    "stop_dist_m": stop_dist_m,
+                    "obs_stop_dist_m": obs_stop_dist_m,
+                    "rect_half_w_m": round(rect_half_w, 3),
                 }
                 if obs_auto_resume:
                     if not self._obs_pause_since:
                         self._obs_pause_since = now
                         if hasattr(self, "announcer"):
-                            self.announcer.announce("obs_pause")
+                            self._queue_voice_locked("obs_pause")
                         self._record_stop_event_locked(
                             "OBSTACLE_PAUSE",
-                            f"前向避障暂停: {f_txt}<={stop_dist_m:.2f}m 点={hit_count} 帧={self._obs_hit_frames} 最近={pt_txt}",
+                            f"车头前向避障暂停: {f_txt}<={obs_stop_dist_m:.2f}m 点={hit_count} 帧={self._obs_hit_frames} 最近={pt_txt}",
                             detail=detail,
                         )
+                        self.push_event_log("warn", "OBS", f"前方障碍物临停: 车头净空 {f_txt} <= {obs_stop_dist_m:.2f}m (点={hit_count})")
                     paused_s = now - self._obs_pause_since
-                    if paused_s >= obs_pause_to:
-                        self._finish_nav_locked(
-                            "OBSTACLE_STOP",
-                            f"避障暂停超时({paused_s:.1f}s>={obs_pause_to:.1f}s): {f_txt} 最近={pt_txt}",
-                            detail=detail,
+
+                    entered_detour = False
+                    if obs_detour_enabled and paused_s >= 0.6:
+                        x_max_side = lidar_to_front_m + obs_stop_dist_m + 0.60
+                        y_in = 0.20
+                        y_out = 0.20 + obs_detour_offset_m + 0.25
+                        left_pts = 0
+                        right_pts = 0
+                        left_min_y = 9.9
+                        right_min_y = 9.9
+                        for px, py in self.scan_points:
+                            fx, fy = float(px), float(py)
+                            if 0.0 <= fx <= x_max_side:
+                                if y_in <= fy <= y_out:
+                                    left_pts += 1
+                                    if fy < left_min_y:
+                                        left_min_y = fy
+                                elif -y_out <= fy <= -y_in:
+                                    right_pts += 1
+                                    if -fy < right_min_y:
+                                        right_min_y = -fy
+                        left_ko = False
+                        right_ko = False
+                        if use_keepout:
+                            cos_y, sin_y = math.cos(yaw), math.sin(yaw)
+                            ko_margin = robot_width_m * 0.5
+                            for fwd in (0.4, 0.8, 1.2):
+                                lx_w = x + cos_y * fwd - sin_y * obs_detour_offset_m
+                                ly_w = y + sin_y * fwd + cos_y * obs_detour_offset_m
+                                if self._is_keepout_blocked_world(lx_w, ly_w, margin_m=ko_margin):
+                                    left_ko = True
+                                rx_w = x + cos_y * fwd + sin_y * obs_detour_offset_m
+                                ry_w = y + sin_y * fwd - cos_y * obs_detour_offset_m
+                                if self._is_keepout_blocked_world(rx_w, ry_w, margin_m=ko_margin):
+                                    right_ko = True
+                        left_ok = (left_pts < obs_min_pts) and (not left_ko)
+                        right_ok = (right_pts < obs_min_pts) and (not right_ko)
+                        wall_escape = False
+                        chosen = 0
+                        target_off_mag = obs_detour_offset_m
+                        if paused_s >= obs_detour_wait_s:
+                            # Strictly prefer left (opposite lane) to avoid right curb; only try right if left is blocked
+                            chosen = 1 if left_ok else (-1 if right_ok else 0)
+                        elif (right_pts >= 8 and left_ok) or (left_pts >= 8 and right_ok):
+                            # Fast wall-escape: densely walled on one side while opposite side is wide open
+                            chosen = 1 if (right_pts >= 8 and left_ok) else -1
+                            target_off_mag = min(0.30, obs_detour_offset_m)
+                            wall_escape = True
+                        if chosen != 0:
+                            self._detour_active = True
+                            self._detour_side = chosen
+                            self._detour_target_offset_m = chosen * target_off_mag
+                            self._detour_clear_since = 0.0
+                            self._detour_last_ts = now
+                            self._detour_travel_m = 0.0
+                            self._detour_prev_xy = (x, y)
+                            self._detour_returning = False
+                            self._obs_hit_frames = 0
+                            self._obs_clear_frames = 0
+                            self._obs_pause_since = 0.0
+                            self._nav_prev_ts = 0.0
+                            nav["state"] = "OBSTACLE_DETOUR"
+                            side_cn = "左借道" if chosen > 0 else "右借道"
+                            if wall_escape:
+                                self.push_event_log("info", "DETOUR", f"贴墙避让: 靠墙临停 {paused_s:.1f}s (L={left_pts}/R={right_pts})，向{side_cn}脱离 {self._detour_target_offset_m:+.2f}m")
+                            else:
+                                self.push_event_log("warn", "DETOUR", f"临停满 {paused_s:.1f}s，切入 OBSTACLE_DETOUR ({side_cn} {self._detour_target_offset_m:+.2f}m)")
+                            if hasattr(self, "get_logger"):
+                                self.get_logger().info(
+                                    f"[OBS] 临停满{paused_s:.1f}s，切入 OBSTACLE_DETOUR ({side_cn} offset={self._detour_target_offset_m:+.2f}m, L={left_pts}/R={right_pts})"
+                                )
+                            entered_detour = True
+
+                    if not entered_detour:
+                        if paused_s >= obs_pause_to:
+                            self._finish_nav_locked(
+                                "OBSTACLE_STOP",
+                                f"避障暂停超时({paused_s:.1f}s>={obs_pause_to:.1f}s): {f_txt} 最近={pt_txt}",
+                                detail=detail,
+                            )
+                            return
+                        c_cmd = int(cfg.get("steer_center_cmd", CENTER_CMD))
+                        ures = self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
+                        if ures.get("ok"):
+                            self._drive_active = False
+                            self._last_drive_mono = now
+                        else:
+                            self._finish_nav_locked("UART_ERROR", "避障暂停串口发送失败，已停止导航")
+                            return
+                        nav.update(
+                            state="OBSTACLE_PAUSE",
+                            vx=0,
+                            steer=c_cmd,
+                            detour_side="",
+                            detour_offset_m=round(self._detour_offset_m, 3),
+                            msg=f"暂停避障 ({f_txt}, {paused_s:.1f}/{obs_pause_to:.0f}s) · 清空自动恢复",
                         )
                         return
-                    c_cmd = int(cfg.get("steer_center_cmd", CENTER_CMD))
-                    ures = self.uart_mon.send_structured(0, 0, 0, 0, c_cmd)
-                    if ures.get("ok"):
-                        self._drive_active = False
-                        self._last_drive_mono = now
-                    else:
-                        self._finish_nav_locked("UART_ERROR", "避障暂停串口发送失败，已停止导航")
-                        return
-                    nav.update(
-                        state="OBSTACLE_PAUSE",
-                        vx=0,
-                        steer=c_cmd,
-                        msg=f"避障暂停 ({paused_s:.1f}/{obs_pause_to:.0f}s) · 最近 {f_txt} {pt_txt} · 命中{hit_count}点",
+                else:
+                    self._finish_nav_locked(
+                        "OBSTACLE_STOP",
+                        f"车头前方障碍物 {f_txt} <= {obs_stop_dist_m:.2f}m (点={hit_count}, 帧={self._obs_hit_frames}, 最近={pt_txt})",
+                        detail=detail,
                     )
                     return
-                self._finish_nav_locked(
-                    "OBSTACLE_STOP",
-                    f"前向避障: {f_txt}<={stop_dist_m:.2f}m (命中{hit_count}点, 连续{self._obs_hit_frames}帧, 最近{pt_txt})",
-                    detail=detail,
-                )
-                return
 
+            # Green-tagged lead vehicle RGB-D overtake injection (lower priority than real LiDAR stop / red light / E-stop)
+            overtake_en = bool(cfg.get("overtake_enabled", True))
+            in_ov_zone, cur_s_m, eff_zone = self.is_in_overtake_zone_locked(x, y)
+            self._in_overtake_zone = in_ov_zone
+            if overtake_en and eff_zone is not None and cur_s_m is not None:
+                prev_zl = getattr(self, "_overtake_zone_logged", None)
+                if in_ov_zone and prev_zl is not True:
+                    self._overtake_zone_logged = True
+                    self.push_event_log("info", "OVERTAKE", f"进入大直道超车区 (s={cur_s_m:.2f}m, 区间=[{eff_zone[0]:.1f}..{eff_zone[1]:.1f}m])")
+                elif (not in_ov_zone) and prev_zl is True:
+                    self._overtake_zone_logged = False
+                    self.push_event_log("info", "OVERTAKE", f"离开大直道超车区 (s={cur_s_m:.2f}m)，暂停超车检测")
+            if overtake_en and in_ov_zone and obs_detour_enabled and (not self._detour_active):
+                gdet = getattr(self, "_green_car_det", None) or {}
+                g_fresh = (now - float(gdet.get("ts", 0.0))) <= 1.2
+                g_dist = gdet.get("dist_m")
+                ov_trig = float(cfg.get("overtake_trigger_dist_m", 1.45))
+                if g_fresh and bool(gdet.get("detected")) and g_dist is not None and float(g_dist) <= ov_trig:
+                    g_dx = float(gdet.get("dx_m") if gdet.get("dx_m") is not None else g_dist)
+                    g_dy = float(gdet.get("dy_m") or 0.0)
+                    cos_y, sin_y = math.cos(yaw), math.sin(yaw)
+                    wx = x + g_dx * cos_y - g_dy * sin_y
+                    wy = y + g_dx * sin_y + g_dy * cos_y
+                    # Extra +0.25m left clearance for full-car overtake (0.50 -> 0.75m, capped at 0.90m)
+                    ov_extra = float(cfg.get("overtake_extra_offset_m", 0.25))
+                    ov_target_off = min(1.10, obs_detour_offset_m + ov_extra)
+                    left_pts = 0
+                    for px, py in self.scan_points:
+                        fx_l, fy_l = float(px), float(py)
+                        if not (0.0 <= fx_l <= (lidar_to_front_m + obs_stop_dist_m + 0.60) and (0.20 <= fy_l <= (0.20 + ov_target_off + 0.20))):
+                            continue
+                        # Ignore lead-car own body neighborhood (already represented by virtual obstacle)
+                        if math.hypot(fx_l - g_dx, fy_l - g_dy) <= 0.45:
+                            continue
+                        # Ignore known static map walls in left corridor
+                        if obs_ignore_static_wall and has_static_map:
+                            pwx = x + cos_y * (fx_l - 0.10) - sin_y * fy_l
+                            pwy = y + sin_y * (fx_l - 0.10) + cos_y * fy_l
+                            if self._is_static_wall_world(pwx, pwy, cell_pad=2):
+                                continue
+                        left_pts += 1
+                    left_ko = False
+                    if use_keepout and self.keepout_meta.get("available"):
+                        ko_margin = robot_width_m * 0.5
+                        for fwd in (0.40, 0.80, 1.20):
+                            lx_w = x + cos_y * fwd - sin_y * ov_target_off
+                            ly_w = y + sin_y * fwd + cos_y * ov_target_off
+                            if self._is_keepout_blocked_world(lx_w, ly_w, margin_m=ko_margin):
+                                left_ko = True
+                                break
+                    if left_pts < obs_min_pts and (not left_ko):
+                        self._virtual_obs_map = {
+                            "x": round(wx, 3), "y": round(wy, 3),
+                            "dist_m": round(float(g_dist), 2), "lat_m": round(g_dy, 2),
+                            "target_off_m": round(ov_target_off, 2),
+                            "phase": "cut_out",
+                            "hold_dist_m": 0.0,
+                            "hold_since": 0.0,
+                            "ts": now,
+                        }
+                        self._detour_active = True
+                        self._detour_side = 1
+                        self._detour_target_offset_m = ov_target_off
+                        self._detour_clear_since = 0.0
+                        self._detour_last_ts = now
+                        self._detour_travel_m = 0.0
+                        self._detour_prev_xy = (x, y)
+                        self._detour_returning = False
+                        if not getattr(self, "_overtake_logged_active", False):
+                            self._overtake_logged_active = True
+                            self.push_event_log(
+                                "warn",
+                                "OVERTAKE",
+                                f"发现绿色前车 dist={float(g_dist):.2f}m, lat={g_dy:+.2f}m，注入虚拟障碍物 ({wx:.2f},{wy:.2f}) 左借道超车",
+                            )
+                            if bool(cfg.get("overtake_voice_enabled", True)):
+                                self._queue_voice_locked("overtake_cut_out")
+                    else:
+                        last_blk_ts = float(getattr(self, "_ov_blk_log_ts", 0.0))
+                        if (now - last_blk_ts) >= 5.0:
+                            self._ov_blk_log_ts = now
+                            ko_s = ", keepout受阻" if left_ko else ""
+                            self.push_event_log(
+                                "warn",
+                                "OVERTAKE",
+                                f"发现前车 dist={float(g_dist):.2f}m 但左侧走廊受阻 (动态点数={left_pts}{ko_s})，暂不超车",
+                            )
+                            if bool(cfg.get("overtake_voice_enabled", True)):
+                                self._queue_voice_locked("overtake_blocked")
+
+            if self._detour_active or abs(self._detour_offset_m) > 1e-3:
+                dt_d = _clamp(now - self._detour_last_ts, 0.02, 0.30) if self._detour_last_ts else 0.10
+                self._detour_last_ts = now
+                if self._detour_active:
+                    prev_xy = getattr(self, "_detour_prev_xy", None)
+                    step_travel = math.hypot(x - prev_xy[0], y - prev_xy[1]) if prev_xy is not None else 0.0
+                    self._detour_travel_m = getattr(self, "_detour_travel_m", 0.0) + step_travel
+                    self._detour_prev_xy = (x, y)
+
+                    # Narrowed original-lane forward check (avoids side/rear old obstacle & curb graze)
+                    orig_x_max = lidar_to_front_m + obs_stop_dist_m + 0.25
+                    orig_y_center = -self._detour_offset_m
+                    clear_half_w = max(0.14, rect_half_w - 0.06)
+                    orig_hits = 0
+                    for px, py in self.scan_points:
+                        fx, fy = float(px), float(py)
+                        if 0.25 <= fx <= orig_x_max and abs(fy - orig_y_center) <= clear_half_w:
+                            orig_hits += 1
+                    v_obs = getattr(self, "_virtual_obs_map", None)
+                    ov_block_clear = False
+                    if v_obs is not None:
+                        v_fx = (float(v_obs["x"]) - x) * math.cos(yaw) + (float(v_obs["y"]) - y) * math.sin(yaw)
+                        ov_hold_dist = float(cfg.get("overtake_hold_dist_m", 0.80))
+                        ov_hold_max_s = float(cfg.get("overtake_hold_max_s", 3.0))
+                        v_phase = str(v_obs.get("phase") or "cut_out")
+                        t_off = float(v_obs.get("target_off_m") or max(obs_detour_offset_m, 0.50))
+                        if v_phase == "cut_out":
+                            ov_block_clear = True
+                            if abs(self._detour_offset_m) >= 0.85 * t_off:
+                                v_obs["phase"] = "hold"
+                                v_obs["hold_since"] = now
+                                v_obs["hold_dist_m"] = 0.0
+                                self.push_event_log(
+                                    "info",
+                                    "OVERTAKE",
+                                    f"进入相邻车道直行保持 (target_off={t_off:+.2f}m, cur_off={self._detour_offset_m:+.2f}m, 目标直行 {ov_hold_dist:.2f}m · 无时间兜底)",
+                                )
+                                if bool(cfg.get("overtake_voice_enabled", True)):
+                                    self._queue_voice_locked("overtake_hold")
+                        elif v_phase == "hold":
+                            # Strictly distance-based hold (no time fallback!): accumulate real travel in adjacent lane
+                            v_obs["hold_dist_m"] = float(v_obs.get("hold_dist_m", 0.0)) + step_travel
+                            hold_elapsed = now - float(v_obs.get("hold_since") or now)
+                            hold_done = float(v_obs.get("hold_dist_m", 0.0)) >= ov_hold_dist
+                            if hold_done and orig_hits < obs_min_pts:
+                                v_obs["phase"] = "return"
+                                self._detour_target_offset_m = 0.0
+                                self._detour_returning = True
+                                hd_done = float(v_obs.get('hold_dist_m', 0.0))
+                                cte_now = float(nav.get('cte_cm', 0.0)) / 100.0
+                                self.push_event_log(
+                                    "ok",
+                                    "OVERTAKE",
+                                    f"相邻车道保持完成 (target_off={t_off:+.2f}m, hold_dist={hd_done:.2f}m, {hold_elapsed:.1f}s, cte={cte_now:.2f}m)，开始平滑回正",
+                                )
+                                if bool(cfg.get("overtake_voice_enabled", True)):
+                                    self._queue_voice_locked("overtake_return")
+                            else:
+                                ov_block_clear = True
+                        else:
+                            # phase == "return": let ramp return smoothly to 0
+                            ov_block_clear = True
+                    if (not ov_block_clear) and orig_hits < obs_min_pts and abs(self._detour_offset_m) >= 0.5 * obs_detour_offset_m:
+                        if self._detour_clear_since == 0.0:
+                            self._detour_clear_since = now
+                        elif (not getattr(self, "_detour_returning", False)) and (now - self._detour_clear_since) >= obs_detour_clear_s:
+                            self._detour_target_offset_m = 0.0
+                            self._detour_returning = True
+                            self.push_event_log(
+                                "info",
+                                "DETOUR",
+                                f"触发回轨 [clear]: 原车道清空 {obs_detour_clear_s:.1f}s (已绕行 {self._detour_travel_m:.2f}m)",
+                            )
+                    else:
+                        self._detour_clear_since = 0.0
+
+                    # Max detour distance forced return (applies to non-overtake obstacle detour; 3-stage overtake returns strictly by hold_dist_m)
+                    if (
+                        v_obs is None
+                        and (not getattr(self, "_detour_returning", False))
+                        and getattr(self, "_detour_travel_m", 0.0) >= obs_detour_max_dist_m
+                        and (front is None or front > obs_stop_dist_m)
+                    ):
+                        self._detour_target_offset_m = 0.0
+                        self._detour_returning = True
+                        self.push_event_log(
+                            "warn",
+                            "DETOUR",
+                            f"触发回轨 [max_dist]: 已绕行 {self._detour_travel_m:.2f}m >= {obs_detour_max_dist_m:.1f}m，强制平滑回正",
+                        )
+
+                # Asymmetric ramp rate: smooth 0.40 m/s cut-out, faster 0.55 m/s return to lane
+                ramp_rate = 0.55 if abs(self._detour_target_offset_m) < abs(self._detour_offset_m) else 0.40
+                if abs(self._detour_target_offset_m) > 1e-3 and getattr(self, "_virtual_obs_map", None) is not None:
+                    ramp_rate = max(ramp_rate, 0.85)
+                max_step = ramp_rate * dt_d
+                diff = self._detour_target_offset_m - self._detour_offset_m
+                if abs(diff) <= max_step:
+                    self._detour_offset_m = self._detour_target_offset_m
+                else:
+                    self._detour_offset_m += max_step if diff > 0 else -max_step
+
+                if abs(self._detour_target_offset_m) < 1e-4 and abs(self._detour_offset_m) <= 0.01:
+                    self._detour_offset_m = 0.0
+                    self._detour_active = False
+                    self._virtual_obs_map = None
+                    self._overtake_logged_active = False
+                    self._detour_side = 0
+                    self._detour_clear_since = 0.0
+                    self._detour_travel_m = 0.0
+                    self._detour_prev_xy = None
+                    self._detour_returning = False
+                    if nav["state"] == "OBSTACLE_DETOUR":
+                        nav["state"] = "NAVIGATING"
+                        self.push_event_log("ok", "DETOUR", "障碍已绕过，平滑回轨恢复巡航")
+                        if hasattr(self, "get_logger"):
+                            self.get_logger().info("[OBS] 绕行完成，已平滑回轨恢复 NAVIGATING")
+                else:
+                    nav["state"] = "OBSTACLE_DETOUR"
+            nav["detour_side"] = "LEFT" if self._detour_side > 0 else ("RIGHT" if self._detour_side < 0 else "")
+            nav["detour_offset_m"] = round(self._detour_offset_m, 3)
 
         # === Traffic light intersection gating (strictly AFTER radar obstacle avoidance) ===
         tl_approach_slow = False
@@ -1228,8 +2446,9 @@ class NavRouteMixin:
                     tl_st["action"] = "RIGHT_EXEMPT"
                     if tl_id not in getattr(self, "_tl_right_announced_ids", set()):
                         self._tl_right_announced_ids.add(tl_id)
+                        self.push_event_log("info", "TL", f"右转豁免通行: {tl_name} (转角 {delta_deg:+.0f}°)")
                         if hasattr(self, "announcer"):
-                            self.announcer.announce("tl_right_exempt")
+                            self._queue_voice_locked("tl_right_exempt")
                     if nav["state"] == "TRAFFIC_LIGHT_WAIT":
                         nav["state"] = "NAVIGATING"
                         self._tl_wait_logged_id = None
@@ -1249,17 +2468,19 @@ class NavRouteMixin:
                         self._tl_wait_logged_id = None
                         tl_st["action"] = "GREEN_GO"
                         if hasattr(self, "announcer"):
-                            self.announcer.announce("tl_green_go")
+                            self._queue_voice_locked("tl_green_go")
                         if was_waiting:
                             nav["state"] = "NAVIGATING"
                             # Reset PID derivative/integral clock after long red-light stop
                             self._nav_prev_ts = 0.0
                             self._nav_int = 0.0
+                            self.push_event_log("ok", "TL", f"绿灯放行恢复起步: {tl_name}({intent_cn}) 车头距线={along_before:.2f}m [{det_src}]")
                             if hasattr(self, "get_logger"):
                                 self.get_logger().info(
                                     f"[TL] 绿灯放行恢复起步: {tl_name}({intent_cn}) source={det_src} 车头距线={along_before:.2f}m"
                                 )
                         else:
+                            self.push_event_log("ok", "TL", f"绿灯直接通行: {tl_name}({intent_cn}) 车头距线={along_before:.2f}m [{det_src}]")
                             if hasattr(self, "get_logger"):
                                 self.get_logger().info(
                                     f"[TL] 绿灯直接通行: {tl_name}({intent_cn}) source={det_src} 车头距线={along_before:.2f}m"
@@ -1270,12 +2491,13 @@ class NavRouteMixin:
                             if self._tl_wait_logged_id != tl_id:
                                 self._tl_wait_logged_id = tl_id
                                 if hasattr(self, "announcer"):
-                                    self.announcer.announce("tl_red_wait")
+                                    self._queue_voice_locked("tl_red_wait")
                                 self._record_stop_event_locked(
                                     "TRAFFIC_LIGHT_WAIT",
                                     f"红绿灯停车({tl_name}·{intent_cn}): {det_light} 车头距停止线 {along_before:.2f}m",
                                     detail={"tl_id": tl_id, "tl_name": tl_name, "intent": intent, "light": det_light, "along_m": round(along_before, 2), "source": det_src},
                                 )
+                                self.push_event_log("warn", "TL", f"红灯停车等待: {tl_name}({intent_cn}) 车头距线={along_before:.2f}m [{det_src}]")
                                 if hasattr(self, "get_logger"):
                                     self.get_logger().info(
                                         f"[TL] 进入红灯等待: {tl_name}({intent_cn}) source={det_src} 车头距线={along_before:.2f}m"
@@ -1323,7 +2545,222 @@ class NavRouteMixin:
                     nav["state"] = "NAVIGATING"
                     self._tl_wait_logged_id = None
 
-        target, cte_m, path_yaw = self._project_and_lookahead_locked(path, x, y, yaw, looping)
+        # Route 2 special waypoints: (1) overtake voice + brief pause (default 2s), (2) return-only station stop (default 10s)
+        if bool(cfg.get("r2_special_enabled", True)) and self._is_route2_active_locked():
+            r2_ov_s = float(cfg.get("r2_overtake_voice_s_m", 0.0))
+            r2_ov_wait_s = float(cfg.get("r2_overtake_wait_s", 2.0))
+            r2_stop_s = float(cfg.get("r2_stop_s_m", 0.0))
+            r2_wait_s = float(cfg.get("r2_stop_wait_s", 10.0))
+            if (
+                r2_ov_s > 0.0
+                or r2_stop_s > 0.0
+                or float(getattr(self, "_r2_ov_stop_until", 0.0)) > 0.0
+                or float(getattr(self, "_r2_stop_until", 0.0)) > 0.0
+            ):
+                s_now, total_s_r2 = self._project_pose_to_saved_route_s_locked(x, y)
+
+                cur_lap = int(self.route_state.get("lap", 0))
+                last_lap = getattr(self, "_r2_last_lap", None)
+                if last_lap is None:
+                    self._r2_last_lap = cur_lap
+                elif cur_lap != last_lap:
+                    self._r2_last_lap = cur_lap
+                    self._r2_overtake_voice_done = False
+                    self._r2_stop_done = False
+
+                # Special point 1: fixed-arc overtake voice announcement + brief stop (default 2s)
+                ov_stop_until = float(getattr(self, "_r2_ov_stop_until", 0.0))
+                if ov_stop_until > 0.0:
+                    ov_remain = ov_stop_until - now
+                    if ov_remain > 0.0:
+                        self._behind_frames = 0
+                        steer_zero = int(cfg.get("steer_center_cmd", -400))
+                        result = self.uart_mon.send_structured(0, 0, 0, 0, steer_zero)
+                        if not result.get("ok"):
+                            self._finish_nav_locked("UART_ERROR", "串口发送失败，已停止导航")
+                            return
+                        self._drive_active = True
+                        self._last_drive_mono = now
+                        s_disp = f"{s_now:.2f}" if s_now is not None else "--"
+                        nav.update(
+                            state="STATION_STOP",
+                            vx=0,
+                            steer=steer_zero,
+                            msg=f"路线2超车播报停顿 · 剩余 {ov_remain:.1f}s (s={s_disp}m)",
+                        )
+                        return
+                    else:
+                        self._r2_ov_stop_until = 0.0
+                        if nav.get("state") == "STATION_STOP":
+                            nav["state"] = "NAVIGATING"
+                elif s_now is not None and r2_ov_s > 0.0 and (not getattr(self, "_r2_overtake_voice_done", False)):
+                    ds_ov = self._route_s_diff(s_now, r2_ov_s, total_s_r2, looping)
+                    if ds_ov <= 0.35:
+                        self._r2_overtake_voice_done = True
+                        self._queue_voice_locked("overtake_cut_out")
+                        self.push_event_log(
+                            "info",
+                            "SPECIAL_POINT",
+                            f"路线2定点超车播报触发 (s={s_now:.2f}m, 坐标=({x:.2f},{y:.2f}))，停顿 {r2_ov_wait_s:.1f}s 后继续",
+                        )
+                        if r2_ov_wait_s > 0.0:
+                            self._r2_ov_stop_until = now + r2_ov_wait_s
+                            self._behind_frames = 0
+                            steer_zero = int(cfg.get("steer_center_cmd", -400))
+                            result = self.uart_mon.send_structured(0, 0, 0, 0, steer_zero)
+                            if not result.get("ok"):
+                                self._finish_nav_locked("UART_ERROR", "串口发送失败，已停止导航")
+                                return
+                            self._drive_active = True
+                            self._last_drive_mono = now
+                            nav.update(
+                                state="STATION_STOP",
+                                vx=0,
+                                steer=steer_zero,
+                                msg=f"路线2超车播报停顿 · 剩余 {r2_ov_wait_s:.1f}s (s={s_now:.2f}m)",
+                            )
+                            return
+
+                # Special point 2: return-only station stop (must leave >= 3.0m first to arm, never stops on departure)
+                stop_until = float(getattr(self, "_r2_stop_until", 0.0))
+                if stop_until > 0.0:
+                    remain_s = stop_until - now
+                    if remain_s > 0.0:
+                        self._behind_frames = 0
+                        steer_zero = int(cfg.get("steer_center_cmd", -400))
+                        result = self.uart_mon.send_structured(0, 0, 0, 0, steer_zero)
+                        if not result.get("ok"):
+                            self._finish_nav_locked("UART_ERROR", "串口发送失败，已停止导航")
+                            return
+                        self._drive_active = True
+                        self._last_drive_mono = now
+                        s_disp = f"{s_now:.2f}" if s_now is not None else "--"
+                        nav.update(
+                            state="STATION_STOP",
+                            vx=0,
+                            steer=steer_zero,
+                            msg=f"路线2站点停车等待 · 剩余 {remain_s:.1f}s (s={s_disp}m)",
+                        )
+                        return
+                    else:
+                        self._r2_stop_until = 0.0
+                        self._r2_stop_done = True
+                        self._r2_stop_armed = False
+                        self._queue_voice_locked("route2_resume")
+                        s_disp = f"{s_now:.2f}" if s_now is not None else "--"
+                        self.push_event_log(
+                            "ok",
+                            "SPECIAL_POINT",
+                            f"路线2站点停车满 {r2_wait_s:.1f}s，开启自动巡航继续出发 (s={s_disp}m)",
+                        )
+                        if nav.get("state") == "STATION_STOP":
+                            nav["state"] = "NAVIGATING"
+                elif s_now is not None and r2_stop_s > 0.0:
+                    ds_st = self._route_s_diff(s_now, r2_stop_s, total_s_r2, looping)
+                    if (not getattr(self, "_r2_stop_armed", False)) and ds_st >= 3.0:
+                        self._r2_stop_armed = True
+                    if getattr(self, "_r2_stop_armed", False) and (not getattr(self, "_r2_stop_done", False)) and ds_st <= 0.35:
+                        self._r2_stop_until = now + r2_wait_s
+                        self._behind_frames = 0
+                        self._queue_voice_locked("route2_arrived")
+                        self.push_event_log(
+                            "warn",
+                            "SPECIAL_POINT",
+                            f"路线2返程到达停车点 (s={s_now:.2f}m, 坐标=({x:.2f},{y:.2f}))，停车等待 {r2_wait_s:.1f}s",
+                        )
+                        steer_zero = int(cfg.get("steer_center_cmd", -400))
+                        result = self.uart_mon.send_structured(0, 0, 0, 0, steer_zero)
+                        if not result.get("ok"):
+                            self._finish_nav_locked("UART_ERROR", "串口发送失败，已停止导航")
+                            return
+                        self._drive_active = True
+                        self._last_drive_mono = now
+                        nav.update(
+                            state="STATION_STOP",
+                            vx=0,
+                            steer=steer_zero,
+                            msg=f"路线2站点停车等待 · 剩余 {r2_wait_s:.1f}s (s={s_now:.2f}m)",
+                        )
+                        return
+
+        # Special zone check: force_left_full (runs AFTER safety/obstacle/traffic-light gates)
+        special_zones = self.route_state.get("special_zones") or []
+        if special_zones:
+            cd_ids = getattr(self, "_special_zone_cooldown_ids", set())
+            if cd_ids:
+                for z in special_zones:
+                    zid = z.get("id")
+                    if zid in cd_ids:
+                        zs = z.get("start") or {}
+                        if math.hypot(x - float(zs.get("x", 0.0)), y - float(zs.get("y", 0.0))) > float(zs.get("radius_m", 0.35)) + 0.30:
+                            cd_ids.discard(zid)
+            active_zid = getattr(self, "_active_special_zone_id", None)
+            active_zone = None
+            if active_zid:
+                for z in special_zones:
+                    if z.get("id") == active_zid:
+                        active_zone = z
+                        break
+                if active_zone is None:
+                    self._active_special_zone_id = None
+                    nav["special_zone"] = None
+            if active_zone is None:
+                for z in special_zones:
+                    zid = z.get("id")
+                    if zid in cd_ids or z.get("type", "force_left_full") != "force_left_full":
+                        continue
+                    zs = z.get("start") or {}
+                    if math.hypot(x - float(zs.get("x", 0.0)), y - float(zs.get("y", 0.0))) <= float(zs.get("radius_m", 0.35)):
+                        active_zone = z
+                        self._active_special_zone_id = zid
+                        self._active_special_zone_since = now
+                        self.push_event_log("warn", "NAV", f"进入强制左打满区间 {zid} (起点触发，锁定满左舵)")
+                        break
+            if active_zone is not None:
+                ze = active_zone.get("end") or {}
+                end_dist = math.hypot(x - float(ze.get("x", 0.0)), y - float(ze.get("y", 0.0)))
+                end_rad = float(ze.get("radius_m", 0.40))
+                if end_dist <= end_rad:
+                    zid = active_zone.get("id")
+                    self._active_special_zone_id = None
+                    self._special_zone_cooldown_ids.add(zid)
+                    nav["special_zone"] = None
+                    # Re-anchor waypoint index to nearest point on path so Pure Pursuit resumes smoothly
+                    if path:
+                        best_idx = min(range(len(path)), key=lambda i: math.hypot(float(path[i][0]) - x, float(path[i][1]) - y))
+                        self._nav_wp_idx = best_idx
+                    self._behind_frames = 0
+                    self.push_event_log("ok", "NAV", f"到达恢复点，退出强制左打满区间 {zid}，恢复正常循迹")
+                else:
+                    zid = active_zone.get("id")
+                    self._behind_frames = 0
+                    steer = int(LEFT_LIMIT_CMD)
+                    self._nav_prev_steer = -1500
+                    turn_vx = int(cfg.get("turn_vx", 175))
+                    base_vx = min(turn_vx, int(cfg["max_vx"]))
+                    if tl_approach_slow:
+                        base_vx = min(base_vx, round(cfg["max_vx"] * 0.70))
+                    vx = int(_clamp(base_vx, 150, cfg["max_vx"]))
+                    result = self.uart_mon.send_structured(0, 0, vx, 0, steer)
+                    if not result.get("ok"):
+                        self._finish_nav_locked("UART_ERROR", "串口发送失败，已停止导航")
+                        return
+                    self._drive_active = True
+                    self._last_drive_mono = now
+                    nav.update(
+                        state="FORCE_LEFT_FULL",
+                        vx=vx,
+                        steer=steer,
+                        special_zone={"id": zid, "type": "force_left_full", "end_dist_m": round(end_dist, 2)},
+                        msg=f"强制左打满 ({zid}) · 距恢复点 {end_dist:.2f}m · vx={vx}",
+                    )
+                    return
+        else:
+            self._active_special_zone_id = None
+            nav["special_zone"] = None
+
+        detour_off = float(getattr(self, '_detour_offset_m', 0.0))
+        target, cte_m, path_yaw = self._project_and_lookahead_locked(path, x, y, yaw, looping, lateral_offset_m=detour_off)
         alpha = _angle(math.atan2(target[1] - y, target[0] - x) - yaw)
         hdg_err_deg = abs(math.degrees(_angle(path_yaw - yaw)))
         degrees = abs(math.degrees(alpha))
@@ -1360,20 +2797,35 @@ class NavRouteMixin:
         delta = math.atan2(2.0 * 0.26 * math.sin(alpha), ld_act)
         derivative_gain = _clamp((35.0 - degrees) / 20.0, 0.0, 1.0)
         turn = (delta / 0.38) * cfg["kp"] + self._nav_int * cfg["ki"] + self._nav_d_filt * cfg["kd"] * derivative_gain
+        # Large-error full-lock assist: alpha >= 35 deg guarantees full lock in turn direction
+        if degrees >= 35.0 and abs(alpha) > 1e-4:
+            turn = math.copysign(1.0, alpha)
         turn = _clamp(turn, -1.0, 1.0)
 
-        full_scale = 1500 if turn >= 0 else 1425
+        # Unified symmetric logical full scale (1500); cfg["max_steer"] >= 1450 reaches full physical endpoints
+        full_scale = 1500
+        steer_scale = int(round(full_scale * _clamp(float(cfg["max_steer"]) / 1450.0, 0.1, 1.0)))
         prev_rel = getattr(self, "_nav_prev_steer", 0)
         # Straight-line micro-error deadband (<2.5cm CTE and <2 deg heading error) suppresses S-curve hunting
         if cte_m < 0.025 and hdg_err_deg < 2.0 and degrees < 3.0:
             self._nav_int *= 0.80
             raw_rel_steer = 0
         else:
-            raw_rel_steer = -round(turn * min(cfg["max_steer"], full_scale))
+            raw_rel_steer = -round(turn * steer_scale)
             if cte_m < 0.06 and degrees < 10.0:
                 raw_rel_steer = round(0.45 * prev_rel + 0.55 * raw_rel_steer)
 
-        max_ds = 180 if (degrees < 12.0 and hdg_err_deg < 12.0) else 380
+        large_err = (degrees >= 30.0) or (hdg_err_deg >= 25.8) or (cte_m >= 0.18)
+        if large_err:
+            # Release rate limit on sharp turns / large deviations -> single-tick full lock
+            max_ds = 2 * full_scale
+        elif degrees < 12.0 and hdg_err_deg < 12.0 and cte_m < 0.08:
+            max_ds = 180
+        else:
+            max_wz = float(cfg.get("max_wz", 1.20))
+            corner_ds = int(_clamp(round(480.0 * (max_wz / 1.20)), 260, 1000))
+            step_gap = abs(raw_rel_steer - prev_rel)
+            max_ds = max(corner_ds, int(round(0.65 * step_gap)))
         if raw_rel_steer - prev_rel > max_ds:
             relative_steer = prev_rel + max_ds
         elif raw_rel_steer - prev_rel < -max_ds:
@@ -1395,10 +2847,19 @@ class NavRouteMixin:
                 upcoming_deg = max(degrees, far_a)
         slow35 = float(cfg.get("corner_slow_35", 0.55))
         slow20 = float(cfg.get("corner_slow_20", 0.75))
+        turn_vx = int(cfg.get("turn_vx", 175))
         scale = slow35 if upcoming_deg >= 35 else slow20 if upcoming_deg >= 20 else 1.0
+        base_vx = round(cfg["max_vx"] * scale)
+        if upcoming_deg >= 20:
+            base_vx = max(base_vx, min(turn_vx, cfg["max_vx"]))
         if tl_approach_slow:
-            scale = min(scale, 0.70)
-        vx = _clamp(round(cfg["max_vx"] * scale), 150, cfg["max_vx"])
+            base_vx = min(base_vx, round(cfg["max_vx"] * 0.70))
+        in_detour = bool(getattr(self, "_detour_active", False) or abs(detour_off) > 0.01)
+        if in_detour:
+            base_vx = min(base_vx, round(cfg["max_vx"] * float(cfg.get("obs_detour_vx_scale", 0.65))))
+            if getattr(self, "_virtual_obs_map", None) is not None:
+                base_vx = min(base_vx, max(150, turn_vx - 15))
+        vx = _clamp(base_vx, 150, cfg["max_vx"])
         result = self.uart_mon.send_structured(0, 0, vx, 0, steer)
         if not result.get("ok"):
             self._finish_nav_locked("UART_ERROR", "串口发送失败，已停止导航")
@@ -1406,9 +2867,17 @@ class NavRouteMixin:
         self._drive_active = True
         self._last_drive_mono = now
         cte_cm = round(cte_m * 100.0, 1)
-        if looping:
+        if in_detour:
+            side_cn = "左借道" if getattr(self, "_detour_side", 0) >= 0 else "右借道"
+            nav["state"] = "OBSTACLE_DETOUR"
+            nav["msg"] = f"OBSTACLE_DETOUR ({side_cn} {detour_off:+.2f}m) · 偏线 {cte_cm:.0f}cm · vx={vx}"
+        elif looping:
+            if nav.get("state") == "FORCE_LEFT_FULL":
+                nav["state"] = "NAVIGATING"
             nav["msg"] = f"循迹第{self.route_state['lap']}圈 ({self._nav_wp_idx+1}/{len(path)}) · 偏线 {cte_cm:.0f}cm · 航向 {math.degrees(alpha):+.0f}° · vx={vx}"
         else:
+            if nav.get("state") == "FORCE_LEFT_FULL":
+                nav["state"] = "NAVIGATING"
             nav["msg"] = f"行驶中 · 距终点 {distance:.2f}m · 偏线 {cte_cm:.0f}cm · 航向 {math.degrees(alpha):+.0f}° · vx={vx}"
         nav.update(vx=vx, steer=steer, cte_cm=cte_cm)
 

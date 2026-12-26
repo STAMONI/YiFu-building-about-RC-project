@@ -146,7 +146,7 @@ recovery:
   reject_cv_zero_streak: 3           # Force cv_vx/cv_omega = 0 after N consecutive rejects
   lost_streak_threshold: 10          # Enter rate-limited LOST self-heal after N rejects (~1s)
   self_heal_interval_s: 0.90         # At most 1 global self-heal search per interval (saves CPU)
-  self_heal_min_hit_rate: 0.78       # Minimum hit_rate required to accept self-heal candidate
+  self_heal_min_hit_rate: 0.65       # Minimum hit_rate required to accept self-heal candidate
   self_heal_confirm_frames: 2        # Consecutive consistent self-heal candidates before commit
   # Bimodal peak margin & multi-frame jump voting:
   distinct_peak_dist_m: 0.50
